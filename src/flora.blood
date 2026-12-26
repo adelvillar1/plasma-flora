@@ -1,9 +1,10 @@
-/// flora — procedural multi-species vegetation geometry: deterministic seeded
-/// tree/shrub parameter tables, three-level LOD meshes (near/mid/far) for 7
-/// species forms with trunk→limb→secondary→twig architecture, bark collars,
-/// root flare, leaf blades / needle fringes over mass lobes, a 10-slot tint
-/// table and per-slot batch merging. Pure and total: no services, no
-/// failures, no I/O.
+/// flora — procedural multi-species vegetation with texture-driven foliage:
+/// deterministic seeded tree/shrub parameter tables, three-level LOD output
+/// (near/mid = textured bark mesh + alpha-cutout leaf cards, far = tint-only
+/// silhouette), 7 species forms, procedural RGBA leaf-cluster atlases and
+/// tileable bark textures (PNG-encodable), a 4-band card shade ramp, a 10-slot
+/// tint table for far/legacy geometry and batch merging. Pure and total: no
+/// services, no failures, no I/O.
 namespace flora
 
 // ---------------------------------------------------------------- constants
@@ -3305,13 +3306,17 @@ pub struct AnchorStats {
     pub stray: u64
 }
 
-/// Re-runs the near recipe for `(species, seed)` with anchor tracking and
-/// measures how far every foliage cluster centre sits from its nearest
-/// branch/stem anchor point. Far/mid LODs and unknown ids are not tracked
-/// (unknown ids fall back to broadleaf; LOD is always the near recipe).
-/// `SPECIES_BARE` has no foliage clusters (`clusters == 0`, `max_dist == 0`).
-/// NaN-free.
+/// Re-runs the v4 near recipe for `(species, seed)` with anchor tracking and
+/// measures how far every card centre sits from its nearest branch/stem anchor
+/// point. Far/mid LODs and unknown ids are not tracked (unknown ids fall back
+/// to broadleaf; LOD is always the near recipe). `SPECIES_BARE` has no cards
+/// (`clusters == 0`, `max_dist == 0`). NaN-free.
 pub fn tree_anchor_stats(species: u64, seed: u64) -> AnchorStats {
+    tree_anchor_stats_v4(species, seed)
+}
+
+/// Legacy v0.3 anchor stats (opaque foliage clusters of `build_tree_legacy`).
+pub fn tree_anchor_stats_legacy(species: u64, seed: u64) -> AnchorStats {
     let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
     let p = tree_params(sp, seed)
     let slots = Vec.with_capacity<MeshBuf>(SLOT_COUNT)
@@ -3367,10 +3372,15 @@ pub fn tree_anchor_stats(species: u64, seed: u64) -> AnchorStats {
 
 // ---------------------------------------------------------------- tree parts
 
-/// Built tree mesh in local space (base at origin, +y up, metres): 10 tint
-/// slots (see `slot_tint`), plus the parameters it was generated from.
+/// Built tree in local space (base at origin, +y up, metres).
+/// v0.4.0: `bark` holds the textured trunk/limbs/twigs mesh (bark atlas UVs),
+/// `cards` holds the textured leaf cards (leaf atlas UVs, per-card shade
+/// bands), and `slots` holds the 10 tint-only buffers used by the far-LOD
+/// silhouette (and by `build_tree_legacy`'s opaque v0.3 geometry).
 pub struct TreeParts {
     pub slots: Vec<MeshBuf>
+    pub bark: MeshBuf
+    pub cards: CardMesh
     pub species: u64
     pub seed: u64
     pub lod: u64
@@ -3378,11 +3388,36 @@ pub struct TreeParts {
 }
 
 /// Builds a tree/shrub from `(species, seed, lod)` in local space.
-/// `lod == LOD_FAR` returns one 36–42-tri slot silhouette, `lod == LOD_MID`
-/// the simplified mid mesh (spread across the slots it needs), and
-/// `LOD_NEAR` (or any other value) the detailed near mesh spread across the
-/// 10 tint slots. Unknown species ids clamp to broadleaf.
+/// `lod == LOD_FAR` returns the 36–50-tri tint-only silhouette in `slots`
+/// (empty `bark` / `cards`), `lod == LOD_MID` the simplified textured build
+/// (bark + fewer, larger cards), and `LOD_NEAR` (or any other value) the
+/// detailed textured build (bark + full card set). Unknown species ids clamp
+/// to broadleaf. `textures_for(species)` names the atlases to upload.
 pub fn build_tree(species: u64, seed: u64, lod: u64) -> TreeParts {
+    let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
+    let p = tree_params(sp, seed)
+    let slots = Vec.with_capacity<MeshBuf>(SLOT_COUNT)
+    let i = 0u64
+    while i < SLOT_COUNT {
+        slots.push(mesh_new())
+        i += 1u64
+    }
+    if lod == LOD_FAR {
+        build_far(mut slots, p)
+        TreeParts { slots: slots, bark: mesh_new(), cards: card_mesh_new(ATLAS_NONE), species: sp, seed: seed, lod: lod, params: p }
+    } else if lod == LOD_MID {
+        let (bark, cards) = build_v4_meshes(sp, seed, true)
+        TreeParts { slots: slots, bark: bark, cards: cards, species: sp, seed: seed, lod: lod, params: p }
+    } else {
+        let (bark, cards) = build_v4_meshes(sp, seed, false)
+        TreeParts { slots: slots, bark: bark, cards: cards, species: sp, seed: seed, lod: lod, params: p }
+    }
+}
+
+/// Legacy v0.3 opaque flat-shaded geometry (tint slots only, no textures or
+/// cards) in `slots`; `bark` and `cards` are empty. Kept for consumers of the
+/// v0.3 look and for the v0.3 measured fixtures.
+pub fn build_tree_legacy(species: u64, seed: u64, lod: u64) -> TreeParts {
     let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
     let p = tree_params(sp, seed)
     let slots = Vec.with_capacity<MeshBuf>(SLOT_COUNT)
@@ -3411,10 +3446,14 @@ pub fn build_tree(species: u64, seed: u64, lod: u64) -> TreeParts {
     } else {
         build_broadleaf(mut slots, p, mut track)
     }
-    TreeParts { slots: slots, species: sp, seed: seed, lod: lod, params: p }
+    TreeParts {
+        slots: slots, bark: mesh_new(), cards: card_mesh_new(ATLAS_NONE),
+        species: sp, seed: seed, lod: lod, params: p
+    }
 }
 
-/// Empty parts with 10 empty slot buffers and default broadleaf params.
+/// Empty parts with 10 empty slot buffers, empty bark/cards and default
+/// broadleaf params.
 pub fn tree_parts_empty() -> TreeParts {
     let slots = Vec.with_capacity<MeshBuf>(SLOT_COUNT)
     let i = 0u64
@@ -3423,12 +3462,13 @@ pub fn tree_parts_empty() -> TreeParts {
         i += 1u64
     }
     TreeParts {
-        slots: slots, species: SPECIES_BROADLEAF, seed: 0u64, lod: LOD_NEAR,
+        slots: slots, bark: mesh_new(), cards: card_mesh_new(ATLAS_NONE),
+        species: SPECIES_BROADLEAF, seed: 0u64, lod: LOD_NEAR,
         params: tree_params(SPECIES_BROADLEAF, 0u64)
     }
 }
 
-/// Total triangles across all slots.
+/// Total triangles: all tint slots + bark mesh + card mesh.
 pub fn tree_parts_tris(tp: TreeParts) -> u64 {
     let n = 0u64
     let i = 0u64
@@ -3436,10 +3476,10 @@ pub fn tree_parts_tris(tp: TreeParts) -> u64 {
         n += mesh_tris(tp.slots[i])
         i += 1u64
     }
-    n
+    n + mesh_tris(tp.bark) + card_mesh_tris(tp.cards)
 }
 
-/// Total vertices across all slots.
+/// Total vertices: all tint slots + bark mesh + card mesh.
 pub fn tree_parts_verts(tp: TreeParts) -> u64 {
     let n = 0u64
     let i = 0u64
@@ -3447,7 +3487,7 @@ pub fn tree_parts_verts(tp: TreeParts) -> u64 {
         n += mesh_verts(tp.slots[i])
         i += 1u64
     }
-    n
+    n + mesh_verts(tp.bark) + card_mesh_verts(tp.cards)
 }
 
 /// Triangles in one tint slot (`0..SLOT_COUNT`); out of range → 0.
@@ -3456,7 +3496,17 @@ pub fn tree_parts_slot_tris(tp: TreeParts, slot: u64) -> u64 {
     mesh_tris(tp.slots[slot])
 }
 
-/// Hull of all non-empty slot bounds; all slots empty → zero bounds.
+/// Triangles in the textured bark mesh.
+pub fn tree_parts_bark_tris(tp: TreeParts) -> u64 { mesh_tris(tp.bark) }
+
+/// Triangles in the leaf-card mesh.
+pub fn tree_parts_card_tris(tp: TreeParts) -> u64 { card_mesh_tris(tp.cards) }
+
+/// Number of leaf-card quads (2 triangles each): `card_tris / 2`. A crossed
+/// pair is 2 quads; a single quad (mid conifer bough) is 1.
+pub fn tree_parts_card_quads(tp: TreeParts) -> u64 { card_mesh_tris(tp.cards) / 2u64 }
+
+/// Hull of all non-empty slot, bark and card bounds; all empty → zero bounds.
 pub fn tree_parts_bounds(tp: TreeParts) -> Bounds {
     let b = Bounds.empty()
     let any = false
@@ -3472,6 +3522,14 @@ pub fn tree_parts_bounds(tp: TreeParts) -> Bounds {
             }
         }
         i += 1u64
+    }
+    if mesh_verts(tp.bark) > 0u64 {
+        let sb = mesh_bounds(tp.bark)
+        if !any { b = sb; any = true } else { b = b.union(sb) }
+    }
+    if card_mesh_verts(tp.cards) > 0u64 {
+        let sb = card_mesh_bounds(tp.cards)
+        if !any { b = sb; any = true } else { b = b.union(sb) }
     }
     b
 }
@@ -3506,16 +3564,18 @@ pub fn tree_batch_new() -> TreeBatch {
     }
 }
 
-/// Builds one instance and merges it into the batch slots at ground position
-/// `(x, z)` with uniform `scale`. The instance receives a seeded yaw from
-/// `hash_unit(seed, 0x59A7, 1)` plus `build_tree`'s own seeded crown yaw.
+/// Builds one instance (legacy v0.3 tint-slot geometry, i.e. the same meshes
+/// as `build_tree_legacy`) and merges it into the batch slots at ground
+/// position `(x, z)` with uniform `scale`. The instance receives a seeded yaw
+/// from `hash_unit(seed, 0x59A7, 1)` plus the recipe's own seeded crown yaw.
 /// `lod == LOD_FAR` counts as far, `LOD_MID` as mid, anything else as near.
+/// For texture-driven v4 trees use `foliage_batch_add`.
 pub fn tree_batch_add(
     mut b: TreeBatch,
     species: u64, seed: u64, lod: u64,
     x: f64, z: f64, scale: f64
 ) -> () {
-    let tp = build_tree(species, seed, lod)
+    let tp = build_tree_legacy(species, seed, lod)
     let yaw = hash_unit(seed, 0x59A7u64, 1u64) * TAU
     let c = std.f64.cos(yaw)
     let s = std.f64.sin(yaw)

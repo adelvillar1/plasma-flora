@@ -1,0 +1,367 @@
+/// Fixture generator for `flora` v0.4.0. Run from the repo root:
+///
+///   blood run --release flora.main
+///
+/// Writes every value from the library itself (no hand-invented numbers):
+/// PNG fixtures for all 6 leaf atlases + 6 bark textures, `flora_textures.tsv`
+/// (dimensions, bytes, PNG sha256, alpha coverage, bark luminance/seam stats)
+/// and `flora_v4_measured.json` (v4 geometry cases, 24-seed species stats,
+/// 120-tree mixed 3-LOD batch, near-only 120, anchor stats).
+namespace flora
+
+priv fn say(s: str) needs { std.sys.Stdio } {
+    let _ = (std.sys.Stdio.write_out(std.bytes.of_str(s)) ?? ())
+}
+
+priv fn sha_hex(bytes: [u8]) -> str {
+    std.enc.hex_32(std.crypto.sha256(bytes))
+}
+
+priv fn save_bytes(path: str, bytes: Vec<u8>) -> bool needs { std.sys.Fs } {
+    let ok = try {
+        std.sys.Fs.write(path, bytes) ?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    ok
+}
+
+priv fn save_text(path: str, text: str) -> bool needs { std.sys.Fs } {
+    let ok = try {
+        std.sys.Fs.write(path, std.bytes.of_str(text)) ?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    ok
+}
+
+priv fn fmt_dec(value: f64, decimals: u64) -> str {
+    let d = if decimals > 5 { 5 } else { decimals }
+    let mut_scale: f64 = 1.0
+    let si = 0u64
+    while si < d {
+        mut_scale *= 10.0
+        si += 1u64
+    }
+    let scaled = std.f64.round(value * mut_scale)
+    let neg = scaled < 0.0
+    let mag_f = if neg { -scaled } else { scaled }
+    let mag_i: i64 = mag_f.to_i64()
+    let scale_i: i64 = mut_scale.to_i64()
+    let b = std.bytes.Bytes.new()
+    if neg && mag_i != 0 { b.push_str("-") }
+    if d == 0u64 {
+        b.push_i64(mag_i)
+    } else {
+        b.push_i64(mag_i / scale_i)
+        b.push_str(".")
+        let mut_frac = mag_i % scale_i
+        let mut_place = scale_i / 10i64
+        while mut_place > 0i64 {
+            let digit = mut_frac / mut_place
+            b.push_i64(digit)
+            mut_frac = mut_frac % mut_place
+            mut_place = mut_place / 10i64
+        }
+    }
+    b.to_str() ?? ""
+}
+
+priv fn atlas_name(kind: u64) -> str {
+    if kind == ATLAS_MAPLE { "maple" }
+    else if kind == ATLAS_CONIFER { "conifer" }
+    else if kind == ATLAS_OVATE { "ovate" }
+    else if kind == ATLAS_PINE { "pine" }
+    else if kind == ATLAS_SHRUB { "shrub" }
+    else { "broadleaf" }
+}
+
+priv fn bark_name(kind: u64) -> str {
+    if kind == BARK_MAPLE { "maple" }
+    else if kind == BARK_CONIFER { "conifer" }
+    else if kind == BARK_PINE { "pine" }
+    else if kind == BARK_COLUMNAR { "columnar" }
+    else if kind == BARK_BARE { "bare" }
+    else { "broadleaf" }
+}
+
+priv fn luma(r: u8, g: u8, b: u8) -> f64 {
+    r.to_f64() * 0.299 + g.to_f64() * 0.587 + b.to_f64() * 0.114
+}
+
+priv fn atlas_stats_text(kind: u64) -> str needs { std.sys.Fs } {
+    let a = leaf_atlas(kind)
+    let png_bytes = png.encode(png.Image { w: a.w, h: a.h, rgba: a.rgba.clone() })
+    let _ = save_bytes("tests/fixtures/atlas_${atlas_name(kind)}.png", png_bytes.clone())
+    let tc = a.tiles_x * a.tiles_y
+    let cov_min = 100000u64
+    let cov_max = 0u64
+    let cov_sum = 0u64
+    let corner_max = 0u64
+    let opaque_px = 0u64
+    let green_px = 0u64
+    let rsum = 0u64
+    let gsum = 0u64
+    let bsum = 0u64
+    let t = 0u64
+    while t < tc {
+        let tx = t % a.tiles_x
+        let ty = t / a.tiles_x
+        let ox = tx * ATLAS_TILE
+        let oy = ty * ATLAS_TILE
+        let opaque = 0u64
+        let y = 0u64
+        while y < ATLAS_TILE {
+            let x = 0u64
+            while x < ATLAS_TILE {
+                let px = a.pixel(ox + x, oy + y)
+                if px[3] >= 128u8 {
+                    opaque += 1u64
+                    if x >= 8u64 && x < ATLAS_TILE - 8u64 && y >= 8u64 && y < ATLAS_TILE - 8u64 {
+                        opaque_px += 1u64
+                        if px[1] > px[0] && px[1] > px[2] { green_px += 1u64 }
+                        rsum += px[0].to_u64()
+                        gsum += px[1].to_u64()
+                        bsum += px[2].to_u64()
+                    }
+                }
+                if (x < 8u64 || x >= ATLAS_TILE - 8u64) && (y < 8u64 || y >= ATLAS_TILE - 8u64) {
+                    if px[3].to_u64() > corner_max { corner_max = px[3].to_u64() }
+                }
+                x += 1u64
+            }
+            y += 1u64
+        }
+        let permille = opaque * 1000u64 / (ATLAS_TILE * ATLAS_TILE)
+        if permille < cov_min { cov_min = permille }
+        if permille > cov_max { cov_max = permille }
+        cov_sum += permille
+        t += 1u64
+    }
+    let avg_r = if opaque_px > 0u64 { rsum / opaque_px } else { 0u64 }
+    let avg_g = if opaque_px > 0u64 { gsum / opaque_px } else { 0u64 }
+    let avg_b = if opaque_px > 0u64 { bsum / opaque_px } else { 0u64 }
+    "atlas\t${kind}\t${atlas_name(kind)}\t${a.w}\t${a.h}\t${a.tiles_x}\t${a.tiles_y}\t${a.w * a.h * 4u64}\t${png_bytes.len()}\t${sha_hex(png_bytes)}\t${cov_min}\t${cov_sum / tc}\t${cov_max}\t${corner_max}\t${opaque_px}\t${green_px}\t${avg_r}\t${avg_g}\t${avg_b}\n"
+}
+
+priv fn mean_abs_diff_col(b: BarkTex, x0: u64, x1: u64) -> f64 {
+    let s = 0.0
+    let y = 0u64
+    while y < b.h {
+        let p0 = b.pixel(x0, y)
+        let p1 = b.pixel(x1, y)
+        s += std.f64.abs(luma(p0[0], p0[1], p0[2]) - luma(p1[0], p1[1], p1[2]))
+        y += 1u64
+    }
+    s / b.h.to_f64()
+}
+
+priv fn mean_abs_diff_row(b: BarkTex, y0: u64, y1: u64) -> f64 {
+    let s = 0.0
+    let x = 0u64
+    while x < b.w {
+        let p0 = b.pixel(x, y0)
+        let p1 = b.pixel(x, y1)
+        s += std.f64.abs(luma(p0[0], p0[1], p0[2]) - luma(p1[0], p1[1], p1[2]))
+        x += 1u64
+    }
+    s / b.w.to_f64()
+}
+
+priv fn bark_stats_text(kind: u64) -> str needs { std.sys.Fs } {
+    let b = bark_texture(kind)
+    let png_bytes = png.encode(png.Image { w: b.w, h: b.h, rgba: b.rgba.clone() })
+    let _ = save_bytes("tests/fixtures/bark_${bark_name(kind)}.png", png_bytes.clone())
+    let lmin = 1000.0
+    let lmax = 0.0
+    let lsum = 0.0
+    let opaque = 0u64
+    let y = 0u64
+    while y < b.h {
+        let x = 0u64
+        while x < b.w {
+            let px = b.pixel(x, y)
+            let l = luma(px[0], px[1], px[2])
+            if l < lmin { lmin = l }
+            if l > lmax { lmax = l }
+            lsum += l
+            if px[3] == 255u8 { opaque += 1u64 }
+            x += 1u64
+        }
+        y += 1u64
+    }
+    let npx = b.w * b.h
+    let seam_x = mean_abs_diff_col(b, 0u64, b.w - 1u64)
+    let inner_x = mean_abs_diff_col(b, 100u64, 101u64)
+    let seam_y = mean_abs_diff_row(b, 0u64, b.h - 1u64)
+    let inner_y = mean_abs_diff_row(b, 200u64, 201u64)
+    "bark\t${kind}\t${bark_name(kind)}\t${b.w}\t${b.h}\t${b.w * b.h * 4u64}\t${png_bytes.len()}\t${sha_hex(png_bytes)}\t${fmt_dec(lmin, 2)}\t${fmt_dec(lmax, 2)}\t${fmt_dec(lsum / npx.to_f64(), 2)}\t${fmt_dec(seam_x, 3)}\t${fmt_dec(inner_x, 3)}\t${fmt_dec(seam_y, 3)}\t${fmt_dec(inner_y, 3)}\t${opaque}\n"
+}
+
+// ---------------------------------------------------------------- measured v4 JSON
+
+priv fn json_bounds(b: Bounds) -> str {
+    "[${fmt_dec(b.min_x, 6)}, ${fmt_dec(b.min_y, 6)}, ${fmt_dec(b.min_z, 6)}, ${fmt_dec(b.max_x, 6)}, ${fmt_dec(b.max_y, 6)}, ${fmt_dec(b.max_z, 6)}]"
+}
+
+priv fn json_slots(tp: TreeParts) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str("[")
+    let i = 0u64
+    while i < SLOT_COUNT {
+        if i > 0u64 { b.push_str(", ") }
+        b.push_str("${tree_parts_slot_tris(tp, i)}")
+        i += 1u64
+    }
+    b.push_str("]")
+    b.to_str() ?? "[]"
+}
+
+priv fn json_case(sp: u64, seed: u64) -> str {
+    let tp = build_tree(sp, seed, LOD_NEAR)
+    let mp = build_tree(sp, seed, LOD_MID)
+    let fp = build_tree(sp, seed, LOD_FAR)
+    "  {\n   \"species\": ${sp}, \"seed\": ${seed},\n   \"near_tris\": ${tree_parts_tris(tp)}, \"near_verts\": ${tree_parts_verts(tp)},\n   \"near_bark\": ${tree_parts_bark_tris(tp)}, \"near_cards\": ${tree_parts_card_tris(tp)},\n   \"near_bands\": [${card_mesh_band_tris(tp.cards, 0u64)}, ${card_mesh_band_tris(tp.cards, 1u64)}, ${card_mesh_band_tris(tp.cards, 2u64)}, ${card_mesh_band_tris(tp.cards, 3u64)}],\n   \"mid_tris\": ${tree_parts_tris(mp)}, \"mid_verts\": ${tree_parts_verts(mp)},\n   \"mid_bark\": ${tree_parts_bark_tris(mp)}, \"mid_cards\": ${tree_parts_card_tris(mp)},\n   \"far_tris\": ${tree_parts_tris(fp)}, \"far_verts\": ${tree_parts_verts(fp)},\n   \"near_slots\": ${json_slots(tp)}, \"mid_slots\": ${json_slots(mp)}, \"far_slots\": ${json_slots(fp)},\n   \"near_bounds\": ${json_bounds(tree_parts_bounds(tp))},\n   \"mid_bounds\": ${json_bounds(tree_parts_bounds(mp))},\n   \"far_bounds\": ${json_bounds(tree_parts_bounds(fp))}\n  }"
+}
+
+priv fn gen_measured() -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\n \"provenance\": \"captured from the flora v0.4.0 build_tree/foliage_batch_add implementation (Blood 0.0.19) by examples/gen_fixtures.blood; see tests/fixtures/NOTES.md\",\n")
+    // Geometry cases (14)
+    let sps: [u64; 14] = [0u64, 0u64, 0u64, 1u64, 1u64, 2u64, 2u64, 3u64, 3u64, 4u64, 4u64, 5u64, 5u64, 6u64]
+    let sds: [u64; 14] = [101u64, 137u64, 211u64, 202u64, 311u64, 303u64, 505u64, 404u64, 517u64, 101u64, 211u64, 202u64, 311u64, 303u64]
+    out.push_str(" \"geometry_cases\": [\n")
+    let i = 0u64
+    while i < 14u64 {
+        out.push_str(json_case(sps[i], sds[i]))
+        if i < 13u64 { out.push_str(",\n") } else { out.push_str("\n") }
+        i += 1u64
+    }
+    out.push_str(" ],\n")
+    // Species stats over 24 seeds
+    out.push_str(" \"species_stats\": [\n")
+    let sp = 0u64
+    while sp < SPECIES_COUNT {
+        let nmn = 1000000u64
+        let nmx = 0u64
+        let nsm = 0u64
+        let mmn = 1000000u64
+        let mmx = 0u64
+        let msm = 0u64
+        let qmn = 1000000u64
+        let qmx = 0u64
+        let k = 0u64
+        while k < 24u64 {
+            let seed = 1000u64 + k * 37u64 + sp * 11u64
+            let tp = build_tree(sp, seed, LOD_NEAR)
+            let mp = build_tree(sp, seed, LOD_MID)
+            let nt = tree_parts_tris(tp)
+            let mt = tree_parts_tris(mp)
+            let q = tree_parts_card_tris(tp) / 4u64
+            if nt < nmn { nmn = nt }
+            if nt > nmx { nmx = nt }
+            nsm += nt
+            if mt < mmn { mmn = mt }
+            if mt > mmx { mmx = mt }
+            msm += mt
+            if q < qmn { qmn = q }
+            if q > qmx { qmx = q }
+            k += 1u64
+        }
+        let ft = tree_parts_tris(build_tree(sp, 1000u64 + sp * 11u64, LOD_FAR))
+        out.push_str("  {\"species\": ${sp}, \"near_min\": ${nmn}, \"near_max\": ${nmx}, \"near_sum\": ${nsm}, \"mid_min\": ${mmn}, \"mid_max\": ${mmx}, \"mid_sum\": ${msm}, \"far_tris\": ${ft}, \"card_pairs_min\": ${qmn}, \"card_pairs_max\": ${qmx}}")
+        if sp + 1u64 < SPECIES_COUNT { out.push_str(",\n") } else { out.push_str("\n") }
+        sp += 1u64
+    }
+    out.push_str(" ],\n")
+    // 120-tree mixed 3-LOD batch
+    let b = foliage_batch_new()
+    let k3 = 0u64
+    while k3 < 20u64 {
+        let seed = 5000u64 + k3 * 131u64
+        let x = -70.0 + k3.to_f64() * 7.0
+        foliage_batch_add(mut b, k3 % 7u64, seed, LOD_NEAR, x, 0.0 - (k3 % 3u64).to_f64() * 20.0, 1.0)
+        k3 += 1u64
+    }
+    let k4 = 0u64
+    while k4 < 50u64 {
+        let seed = 9000u64 + k4 * 53u64
+        let x = -100.0 + k4.to_f64() * 5.0
+        foliage_batch_add(mut b, k4 % 7u64, seed, LOD_MID, x, -40.0 - (k4 % 5u64).to_f64() * 8.0, 1.0)
+        k4 += 1u64
+    }
+    let k5 = 0u64
+    while k5 < 50u64 {
+        let seed = 20000u64 + k5 * 71u64
+        let x = -120.0 + k5.to_f64() * 6.0
+        foliage_batch_add(mut b, k5 % 7u64, seed, LOD_FAR, x, -100.0 - (k5 % 4u64).to_f64() * 10.0, 1.0)
+        k5 += 1u64
+    }
+    out.push_str(" \"batch120\": {\"count\": ${b.count}, \"near_count\": ${b.near_count}, \"mid_count\": ${b.mid_count}, \"far_count\": ${b.far_count}, \"tris\": ${foliage_batch_tris(b)}, \"near_tris\": ${b.near_tris}, \"mid_tris\": ${b.mid_tris}, \"far_tris\": ${b.far_tris}, \"verts\": ${foliage_batch_verts(b)}, \"groups\": ${foliage_batch_draw_groups(b)}},\n")
+    let bn = foliage_batch_new()
+    let k6 = 0u64
+    while k6 < 120u64 {
+        let seed = 30000u64 + k6 * 97u64
+        foliage_batch_add(mut bn, k6 % 7u64, seed, LOD_NEAR, (k6 % 20u64).to_f64() * 6.0 - 60.0, (k6 / 20u64).to_f64() * 12.0, 1.0)
+        k6 += 1u64
+    }
+    out.push_str(" \"batch_near120\": {\"tris\": ${foliage_batch_tris(bn)}, \"verts\": ${foliage_batch_verts(bn)}, \"groups\": ${foliage_batch_draw_groups(bn)}},\n")
+    // Anchor stats over 24 seeds
+    out.push_str(" \"anchors\": [\n")
+    let sp2 = 0u64
+    while sp2 < SPECIES_COUNT {
+        let cmin = 1000000u64
+        let cmax = 0u64
+        let bmin = 1000000u64
+        let fmax = 0.0
+        let stray = 0u64
+        let k = 0u64
+        while k < 24u64 {
+            let seed = 2000u64 + k * 61u64 + sp2 * 17u64
+            let a = tree_anchor_stats(sp2, seed)
+            let p = tree_params(sp2, seed)
+            if a.clusters < cmin { cmin = a.clusters }
+            if a.clusters > cmax { cmax = a.clusters }
+            if a.branch_points < bmin { bmin = a.branch_points }
+            if p.crown_r > 1.0e-9 {
+                let fr = a.max_dist / p.crown_r
+                if fr > fmax { fmax = fr }
+            }
+            stray += a.stray
+            k += 1u64
+        }
+        out.push_str("  {\"species\": ${sp2}, \"clusters_min\": ${cmin}, \"clusters_max\": ${cmax}, \"branch_points_min\": ${bmin}, \"max_frac\": ${fmt_dec(fmax, 5)}, \"stray\": ${stray}}")
+        if sp2 + 1u64 < SPECIES_COUNT { out.push_str(",\n") } else { out.push_str("\n") }
+        sp2 += 1u64
+    }
+    out.push_str(" ]\n}\n")
+    out.to_str() ?? "{}"
+}
+
+fn main() -> u8 {
+    provide { std.sys.Host } {
+        let ok = true
+        // Texture fixtures + stats table.
+        let tsv = std.bytes.Bytes.new()
+        tsv.push_str("kind\tid\tname\tw\th\ttiles_x\ttiles_y\tbytes\tpng_bytes\tsha256\tcov_min_permille\tcov_avg_permille\tcov_max_permille\tcorner_alpha_max\tinterior_opaque\tinterior_green\tavg_r\tavg_g\tavg_b\n")
+        let k = 0u64
+        while k < ATLAS_COUNT {
+            tsv.push_str(atlas_stats_text(k))
+            k += 1u64
+        }
+        let btsv = std.bytes.Bytes.new()
+        btsv.push_str("kind\tid\tname\tw\th\tbytes\tpng_bytes\tsha256\tluma_min\tluma_max\tluma_mean\tseam_x_diff\tinner_x_diff\tseam_y_diff\tinner_y_diff\topaque_px\n")
+        let b = 0u64
+        while b < BARK_COUNT {
+            btsv.push_str(bark_stats_text(b))
+            b += 1u64
+        }
+        if !save_text("tests/fixtures/flora_textures.tsv", tsv.to_str() ?? "") { ok = false }
+        if !save_text("tests/fixtures/flora_bark.tsv", btsv.to_str() ?? "") { ok = false }
+        if !save_text("tests/fixtures/flora_v4_measured.json", gen_measured()) { ok = false }
+        if ok { say("flora fixtures written\n") } else { say("flora fixtures FAILED\n") }
+        if ok { 0u8 } else { 1u8 }
+    }
+}
