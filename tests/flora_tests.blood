@@ -1,0 +1,762 @@
+/// Contract, fixture, geometry-validity and property tests for flora.
+namespace flora
+
+priv fn approx(a: f64, b: f64, eps: f64) -> bool {
+    std.f64.abs(a - b) <= eps * std.f64.max(1.0, std.f64.max(std.f64.abs(a), std.f64.abs(b)))
+}
+
+priv fn parse_u64(s: str) -> u64 {
+    std.text.parse_u64(s) ?? 0u64
+}
+
+priv fn finite(x: f64) -> bool {
+    x == x && std.f64.abs(x) < 1.0e30
+}
+
+priv fn mesh_same(a: MeshBuf, b: MeshBuf) -> bool {
+    if a.positions.len() != b.positions.len() { return false }
+    if a.normals.len() != b.normals.len() { return false }
+    if a.uvs.len() != b.uvs.len() { return false }
+    if a.indices.len() != b.indices.len() { return false }
+    for i in 0..a.positions.len() {
+        if a.positions[i] != b.positions[i] { return false }
+    }
+    for i in 0..a.normals.len() {
+        if a.normals[i] != b.normals[i] { return false }
+    }
+    for i in 0..a.uvs.len() {
+        if a.uvs[i] != b.uvs[i] { return false }
+    }
+    for i in 0..a.indices.len() {
+        if a.indices[i] != b.indices[i] { return false }
+    }
+    true
+}
+
+priv fn parts_same(a: TreeParts, b: TreeParts) -> bool {
+    if a.slots.len() != b.slots.len() { return false }
+    for i in 0..a.slots.len() {
+        if !mesh_same(a.slots[i], b.slots[i]) { return false }
+    }
+    true
+}
+
+priv fn parts_equal(a: TreeParts, b: TreeParts) -> bool {
+    if a.species != b.species || a.seed != b.seed || a.lod != b.lod { return false }
+    parts_same(a, b)
+}
+
+/// Structural validation: buffer lengths, index bounds, finite values, unit
+/// normals, non-degenerate triangles and winding agreement with flat normals.
+priv fn mesh_valid(m: MeshBuf) -> bool {
+    if m.positions.len() % 3u64 != 0u64 { return false }
+    let nv = m.positions.len() / 3u64
+    if m.normals.len() != m.positions.len() { return false }
+    if m.uvs.len() != nv * 2u64 { return false }
+    if m.indices.len() % 3u64 != 0u64 { return false }
+    let i = 0u64
+    while i < nv {
+        let x = m.positions[i * 3u64].to_f64()
+        let y = m.positions[i * 3u64 + 1u64].to_f64()
+        let z = m.positions[i * 3u64 + 2u64].to_f64()
+        if !finite(x) || !finite(y) || !finite(z) { return false }
+        let nx = m.normals[i * 3u64].to_f64()
+        let ny = m.normals[i * 3u64 + 1u64].to_f64()
+        let nz = m.normals[i * 3u64 + 2u64].to_f64()
+        if !finite(nx) || !finite(ny) || !finite(nz) { return false }
+        let nl = std.f64.sqrt(nx * nx + ny * ny + nz * nz)
+        if std.f64.abs(nl - 1.0) > 2.0e-3 { return false }
+        let u = m.uvs[i * 2u64].to_f64()
+        let v = m.uvs[i * 2u64 + 1u64].to_f64()
+        if !finite(u) || !finite(v) { return false }
+        i += 1u64
+    }
+    let nt = m.indices.len() / 3u64
+    let t = 0u64
+    while t < nt {
+        let i0 = m.indices[t * 3u64].to_u64()
+        let i1 = m.indices[t * 3u64 + 1u64].to_u64()
+        let i2 = m.indices[t * 3u64 + 2u64].to_u64()
+        if i0 >= nv || i1 >= nv || i2 >= nv { return false }
+        let ax = m.positions[i0 * 3u64].to_f64()
+        let ay = m.positions[i0 * 3u64 + 1u64].to_f64()
+        let az = m.positions[i0 * 3u64 + 2u64].to_f64()
+        let bx = m.positions[i1 * 3u64].to_f64()
+        let by = m.positions[i1 * 3u64 + 1u64].to_f64()
+        let bz = m.positions[i1 * 3u64 + 2u64].to_f64()
+        let cx = m.positions[i2 * 3u64].to_f64()
+        let cy = m.positions[i2 * 3u64 + 1u64].to_f64()
+        let cz = m.positions[i2 * 3u64 + 2u64].to_f64()
+        let e1x = bx - ax
+        let e1y = by - ay
+        let e1z = bz - az
+        let e2x = cx - ax
+        let e2y = cy - ay
+        let e2z = cz - az
+        let qx = e1y * e2z - e1z * e2y
+        let qy = e1z * e2x - e1x * e2z
+        let qz = e1x * e2y - e1y * e2x
+        let ql = std.f64.sqrt(qx * qx + qy * qy + qz * qz)
+        if ql <= 1.0e-10 { return false }
+        let nx = m.normals[i0 * 3u64].to_f64()
+        let ny = m.normals[i0 * 3u64 + 1u64].to_f64()
+        let nz = m.normals[i0 * 3u64 + 2u64].to_f64()
+        if qx * nx + qy * ny + qz * nz <= 0.0 { return false }
+        // All three vertices carry the same flat normal.
+        let nx1 = m.normals[i1 * 3u64].to_f64()
+        let ny1 = m.normals[i1 * 3u64 + 1u64].to_f64()
+        let nz1 = m.normals[i1 * 3u64 + 2u64].to_f64()
+        if nx != nx1 || ny != ny1 || nz != nz1 { return false }
+        t += 1u64
+    }
+    true
+}
+
+priv fn parts_valid(tp: TreeParts) -> bool {
+    for s in 0..tp.slots.len() {
+        if !mesh_valid(tp.slots[s]) { return false }
+    }
+    true
+}
+
+priv fn count_used_slots(tp: TreeParts) -> u64 {
+    let n = 0u64
+    for s in 0..tp.slots.len() {
+        if mesh_tris(tp.slots[s]) > 0u64 { n += 1u64 }
+    }
+    n
+}
+
+// ---------------------------------------------------------------- rng/hash
+
+test "rng: splitmix64 and unit stream match Python reference" {
+    provide { std.sys.Host } {
+        let raw = std.sys.Fs.read_text("tests/fixtures/flora_reference.json")?
+        let root = std.json.Cursor.new(std.bytes.of_str(raw))
+        let cases = root.field("rng_cases")?
+        let more = true
+        let seen = 0u64
+        while more {
+            let nxt = cases.next_elem()?
+            if nxt is .Some(elem) {
+                let seed = parse_u64(elem.field("seed")?.as_str()?)
+                let nexts = elem.field("nexts")?
+                let units = elem.field("units")?
+                let r = rng_new(seed)
+                let i = 0u64
+                while i < 4u64 {
+                    let got = rng_next(mut r)
+                    let want = parse_u64(nexts.index(i)?.as_str()?)
+                    assert got == want
+                    i += 1u64
+                }
+                let ru = rng_new(seed)
+                let j = 0u64
+                while j < 4u64 {
+                    let got = rng_unit(mut ru)
+                    assert approx(got, units.index(j)?.as_f64()?, 1.0e-14)
+                    j += 1u64
+                }
+                seen += 1u64
+            } else {
+                more = false
+            }
+        }
+        assert seen == 5u64
+    }
+}
+
+test "hash helpers: seed_mix, hash_u and hash_unit match reference" {
+    provide { std.sys.Host } {
+        let raw = std.sys.Fs.read_text("tests/fixtures/flora_reference.json")?
+        let root = std.json.Cursor.new(std.bytes.of_str(raw))
+        let cases = root.field("hash_cases")?
+        let more = true
+        let seen = 0u64
+        while more {
+            let nxt = cases.next_elem()?
+            if nxt is .Some(elem) {
+                let a = parse_u64(elem.field("a")?.as_str()?)
+                let b = parse_u64(elem.field("b")?.as_str()?)
+                let c = parse_u64(elem.field("c")?.as_str()?)
+                assert hash_u(a, b, c) == parse_u64(elem.field("hash")?.as_str()?)
+                assert seed_mix(a, b) == parse_u64(elem.field("mix")?.as_str()?)
+                assert approx(hash_unit(a, b, c), elem.field("unit")?.as_f64()?, 1.0e-14)
+                assert seed_mix(a, b) == seed_mix(a, b)
+                seen += 1u64
+            } else {
+                more = false
+            }
+        }
+        assert seen == 4u64
+        assert seed_mix(1u64, 2u64) != seed_mix(2u64, 1u64)
+    }
+}
+
+// ---------------------------------------------------------------- tints
+
+test "tint slots: 8 documented linear tints and shade-slot bands" {
+    provide { std.sys.Host } {
+        let raw = std.sys.Fs.read_text("tests/fixtures/flora_reference.json")?
+        let root = std.json.Cursor.new(std.bytes.of_str(raw))
+        let lin = root.field("tint")?.field("linear")?
+        let s = 0u64
+        while s < 8u64 {
+            let c = slot_tint(s)
+            let row = lin.index(s)?
+            assert approx(c[0].to_f64(), row.index(0)?.as_f64()?, 3.0e-6)
+            assert approx(c[1].to_f64(), row.index(1)?.as_f64()?, 3.0e-6)
+            assert approx(c[2].to_f64(), row.index(2)?.as_f64()?, 3.0e-6)
+            s += 1u64
+        }
+        // Slots past 7 clamp to the lightest foliage shade; ramp is monotone.
+        let last = slot_tint(7u64)
+        let clamp = slot_tint(99u64)
+        assert last[0] == clamp[0] && last[1] == clamp[1] && last[2] == clamp[2]
+        assert slot_tint(2u64)[1] < slot_tint(5u64)[1]
+        assert slot_tint(5u64)[1] < slot_tint(7u64)[1]
+        assert shade_slot(-1.0) == 2u64
+        assert shade_slot(0.0) == 2u64
+        assert shade_slot(0.166) == 2u64
+        assert shade_slot(0.167) == 3u64
+        assert shade_slot(0.34) == 4u64
+        assert shade_slot(0.51) == 5u64
+        assert shade_slot(0.68) == 6u64
+        assert shade_slot(0.84) == 7u64
+        assert shade_slot(1.0) == 7u64
+        assert shade_slot(3.0) == 7u64
+    }
+}
+
+// ---------------------------------------------------------------- species/params
+
+test "species presets match the documented table" {
+    provide { std.sys.Host } {
+        let raw = std.sys.Fs.read_text("tests/fixtures/flora_reference.json")?
+        let root = std.json.Cursor.new(std.bytes.of_str(raw))
+        let arr = root.field("species_specs")?
+        let i = 0u64
+        while i < 4u64 {
+            let e = arr.index(i)?
+            let sp = e.field("species")?.as_u64()?
+            let spec = species_spec(sp)
+            assert spec.species == sp
+            assert approx(spec.height_min, e.field("height_min")?.as_f64()?, 1.0e-12)
+            assert approx(spec.height_span, e.field("height_span")?.as_f64()?, 1.0e-12)
+            assert approx(spec.height_exp, e.field("height_exp")?.as_f64()?, 1.0e-12)
+            assert approx(spec.trunk_frac_min, e.field("trunk_frac_min")?.as_f64()?, 1.0e-12)
+            assert approx(spec.trunk_frac_span, e.field("trunk_frac_span")?.as_f64()?, 1.0e-12)
+            assert approx(spec.trunk_r_frac_min, e.field("trunk_r_frac_min")?.as_f64()?, 1.0e-12)
+            assert approx(spec.trunk_r_frac_span, e.field("trunk_r_frac_span")?.as_f64()?, 1.0e-12)
+            assert approx(spec.crown_r_frac_min, e.field("crown_r_frac_min")?.as_f64()?, 1.0e-12)
+            assert approx(spec.crown_r_frac_span, e.field("crown_r_frac_span")?.as_f64()?, 1.0e-12)
+            assert approx(spec.lean_max, e.field("lean_max")?.as_f64()?, 1.0e-12)
+            assert approx(spec.flare, e.field("flare")?.as_f64()?, 1.0e-12)
+            assert spec.sides == e.field("sides")?.as_u64()?
+            i += 1u64
+        }
+        // Unknown species returns the broadleaf preset.
+        let unk = species_spec(77u64)
+        assert unk.species == SPECIES_BROADLEAF
+        assert unk.flare == 1.6
+    }
+}
+
+test "tree_params: fixture seeds match the independent Python reference" {
+    provide { std.sys.Host } {
+        let raw = std.sys.Fs.read_text("tests/fixtures/flora_reference.json")?
+        let root = std.json.Cursor.new(std.bytes.of_str(raw))
+        let cases = root.field("params_cases")?
+        let more = true
+        let seen = 0u64
+        while more {
+            let nxt = cases.next_elem()?
+            if nxt is .Some(e) {
+                let sp = e.field("species")?.as_u64()?
+                let seed = e.field("seed")?.as_u64()?
+                let p = tree_params(sp, seed)
+                assert p.species == sp && p.seed == seed
+                assert approx(p.height, e.field("height")?.as_f64()?, 1.0e-11)
+                assert approx(p.trunk_h, e.field("trunk_h")?.as_f64()?, 1.0e-11)
+                assert approx(p.trunk_r, e.field("trunk_r")?.as_f64()?, 1.0e-11)
+                assert approx(p.crown_r, e.field("crown_r")?.as_f64()?, 1.0e-11)
+                assert approx(p.crown_h, e.field("crown_h")?.as_f64()?, 1.0e-11)
+                assert approx(p.lean_x, e.field("lean_x")?.as_f64()?, 1.0e-11)
+                assert approx(p.lean_z, e.field("lean_z")?.as_f64()?, 1.0e-11)
+                assert approx(p.yaw, e.field("yaw")?.as_f64()?, 1.0e-11)
+                assert approx(p.shade, e.field("shade")?.as_f64()?, 1.0e-11)
+                assert p.tiers == e.field("tiers")?.as_u64()?
+                assert p.lobes == e.field("lobes")?.as_u64()?
+                assert p.variant == e.field("variant")?.as_u64()?
+                assert approx(p.crown_ox, e.field("crown_ox")?.as_f64()?, 1.0e-11)
+                assert approx(p.crown_oz, e.field("crown_oz")?.as_f64()?, 1.0e-11)
+                assert approx(p.crown_skew, e.field("crown_skew")?.as_f64()?, 1.0e-11)
+                assert approx(p.branch_spread, e.field("branch_spread")?.as_f64()?, 1.0e-11)
+                assert approx(p.lobe_density, e.field("lobe_density")?.as_f64()?, 1.0e-11)
+                let sap = e.field("sapling")?.as_bool()?
+                assert p.sapling == sap
+                seen += 1u64
+            } else {
+                more = false
+            }
+        }
+        assert seen == 13u64
+    }
+}
+
+test "variation: 24-seed stats per species match fixture and design ranges" {
+    provide { std.sys.Host } {
+        let raw = std.sys.Fs.read_text("tests/fixtures/flora_reference.json")?
+        let root = std.json.Cursor.new(std.bytes.of_str(raw))
+        let stats = root.field("stats")?
+        let sp = 0u64
+        while sp < 4u64 {
+            let key = if sp == 0u64 { "0" } else if sp == 1u64 { "1" } else if sp == 2u64 { "2" } else { "3" }
+            let st = stats.field(key)?
+            let hmin = 1.0e9
+            let hmax = 0.0
+            let hsum = 0.0
+            let cmin = 1.0e9
+            let cmax = 0.0
+            let leanmax = 0.0
+            let smin = 1.0e9
+            let smax = 0.0
+            let tmin = 1000u64
+            let tmax = 0u64
+            let lmin = 1000u64
+            let lmax = 0u64
+            let saps = 0u64
+            let v0 = 0u64
+            let v1 = 0u64
+            let v2 = 0u64
+            let wsum = 0.0
+            let i = 0u64
+            while i < 24u64 {
+                let seed = 1000u64 + i * 37u64 + sp * 11u64
+                let p = tree_params(sp, seed)
+                if p.height < hmin { hmin = p.height }
+                if p.height > hmax { hmax = p.height }
+                hsum += p.height
+                if p.crown_r < cmin { cmin = p.crown_r }
+                if p.crown_r > cmax { cmax = p.crown_r }
+                let lean = std.f64.atan2(std.f64.sqrt(p.lean_x * p.lean_x + p.lean_z * p.lean_z), p.height) * 180.0 / std.f64.PI
+                if lean > leanmax { leanmax = lean }
+                if p.shade < smin { smin = p.shade }
+                if p.shade > smax { smax = p.shade }
+                if p.tiers < tmin { tmin = p.tiers }
+                if p.tiers > tmax { tmax = p.tiers }
+                if p.lobes < lmin { lmin = p.lobes }
+                if p.lobes > lmax { lmax = p.lobes }
+                if p.sapling { saps += 1u64 }
+                if p.variant == 0u64 { v0 += 1u64 }
+                if p.variant == 1u64 { v1 += 1u64 }
+                if p.variant == 2u64 { v2 += 1u64 }
+                wsum += 2.0 * p.crown_r / p.height
+                i += 1u64
+            }
+            assert approx(hmin, st.field("height_min")?.as_f64()?, 1.0e-11)
+            assert approx(hmax, st.field("height_max")?.as_f64()?, 1.0e-11)
+            assert approx(hsum / 24.0, st.field("height_mean")?.as_f64()?, 1.0e-11)
+            assert approx(cmin, st.field("crown_min")?.as_f64()?, 1.0e-11)
+            assert approx(cmax, st.field("crown_max")?.as_f64()?, 1.0e-11)
+            assert approx(leanmax, st.field("lean_max_deg")?.as_f64()?, 1.0e-9)
+            assert approx(smin, st.field("shade_min")?.as_f64()?, 1.0e-11)
+            assert approx(smax, st.field("shade_max")?.as_f64()?, 1.0e-11)
+            assert tmin == st.field("tiers_min")?.as_u64()?
+            assert tmax == st.field("tiers_max")?.as_u64()?
+            assert lmin == st.field("lobes_min")?.as_u64()?
+            assert lmax == st.field("lobes_max")?.as_u64()?
+            assert saps == st.field("sapling_count")?.as_u64()?
+            assert approx(wsum / 24.0, st.field("width_ratio_mean")?.as_f64()?, 1.0e-11)
+            // Design claims: meaningful spread and bounded lean.
+            assert hmax - hmin > 0.8
+            assert cmax > cmin * 1.5
+            assert smax - smin > 0.8
+            assert leanmax <= 5.0
+            assert leanmax > 0.5
+            if sp == SPECIES_SHRUB {
+                assert saps == 0u64
+                assert v0 > 0u64 && v1 > 0u64 && v2 > 0u64
+                assert hmin >= 0.62 && hmax <= 2.2
+            } else if sp == SPECIES_COLUMNAR {
+                assert saps > 0u64
+                assert v0 > 0u64
+            } else {
+                assert saps > 0u64
+                assert v0 > 0u64 && v1 > 0u64
+            }
+            sp += 1u64
+        }
+    }
+}
+
+test "silhouette sanity: conifer taller/narrower, shrub height range" {
+    provide { std.sys.Host } {
+        let raw = std.sys.Fs.read_text("tests/fixtures/flora_reference.json")?
+        let root = std.json.Cursor.new(std.bytes.of_str(raw))
+        let st = root.field("stats")?
+        let bh = st.field("0")?.field("height_mean")?.as_f64()?
+        let ch = st.field("1")?.field("height_mean")?.as_f64()?
+        let bw = st.field("0")?.field("width_ratio_mean")?.as_f64()?
+        let cw = st.field("1")?.field("width_ratio_mean")?.as_f64()?
+        let colw = st.field("3")?.field("width_ratio_mean")?.as_f64()?
+        let shmin = st.field("2")?.field("height_min")?.as_f64()?
+        let shmax = st.field("2")?.field("height_max")?.as_f64()?
+        assert ch > bh
+        assert cw < bw * 0.85
+        assert colw < bw * 0.55
+        assert shmin >= 0.6 && shmax <= 2.2
+        // Direct probe over a second 24-seed window confirms the same ordering.
+        let bh2 = 0.0
+        let ch2 = 0.0
+        let bw2 = 0.0
+        let cw2 = 0.0
+        let i = 0u64
+        while i < 24u64 {
+            let pb = tree_params(SPECIES_BROADLEAF, 777u64 + i * 991u64)
+            let pc = tree_params(SPECIES_CONIFER, 778u64 + i * 991u64)
+            bh2 += pb.height
+            ch2 += pc.height
+            bw2 += 2.0 * pb.crown_r / pb.height
+            cw2 += 2.0 * pc.crown_r / pc.height
+            i += 1u64
+        }
+        assert ch2 > bh2 * 0.95
+        assert cw2 < bw2 * 0.90
+    }
+}
+
+// ---------------------------------------------------------------- build
+
+test "determinism: same seed produces identical bytes, different seeds differ" {
+    let sp = 0u64
+    while sp < 4u64 {
+        let seed = 101u64 + sp * 57u64
+        let a = build_tree(sp, seed, LOD_NEAR)
+        let b = build_tree(sp, seed, LOD_NEAR)
+        assert parts_equal(a, b)
+        assert tree_parts_tris(a) == tree_parts_tris(b)
+        let c = build_tree(sp, seed, LOD_FAR)
+        let d = build_tree(sp, seed, LOD_FAR)
+        assert parts_equal(c, d)
+        let e = build_tree(sp, seed + 1u64, LOD_NEAR)
+        assert !parts_same(a, e)
+        assert tree_parts_tris(a) != tree_parts_tris(c)
+        sp += 1u64
+    }
+}
+
+test "topology: unit normals, non-degenerate faces, winding, finite data" {
+    let sp = 0u64
+    while sp < 4u64 {
+        let seeds: [u64; 3] = [101u64, 137u64, 211u64]
+        let si = 0u64
+        while si < 3u64 {
+            let tp = build_tree(sp, seeds[si], LOD_NEAR)
+            assert parts_valid(tp)
+            let fp = build_tree(sp, seeds[si], LOD_FAR)
+            assert parts_valid(fp)
+            let ph = tp.params.height
+            let b = tree_parts_bounds(tp)
+            assert finite(b.min_x) && finite(b.min_y) && finite(b.min_z)
+            assert finite(b.max_x) && finite(b.max_y) && finite(b.max_z)
+            assert b.min_y > -0.8
+            assert b.max_y > ph * 0.55
+            assert b.max_y < ph * 1.35 + 1.0
+            assert b.max_x > b.min_x && b.max_z > b.min_z
+            // Near trees use several tint slots; far silhouettes use exactly one.
+            assert count_used_slots(tp) >= 2u64
+            assert count_used_slots(fp) == 1u64
+            // Flat shading: every triangle has its own 3 vertices.
+            assert tree_parts_verts(tp) == tree_parts_tris(tp) * 3u64
+            assert tree_parts_verts(fp) == tree_parts_tris(fp) * 3u64
+            si += 1u64
+        }
+        sp += 1u64
+    }
+}
+
+test "budgets: near triangle ranges per species and far LOD 24-60" {
+    let sp = 0u64
+    while sp < 4u64 {
+        let i = 0u64
+        while i < 24u64 {
+            let seed = 1000u64 + i * 37u64 + sp * 11u64
+            let near = tree_parts_tris(build_tree(sp, seed, LOD_NEAR))
+            let far = tree_parts_tris(build_tree(sp, seed, LOD_FAR))
+            if sp == SPECIES_BROADLEAF {
+                assert near >= 1200u64 && near <= 2800u64
+                assert far == 36u64
+            } else if sp == SPECIES_CONIFER {
+                assert near >= 900u64 && near <= 2000u64
+                assert far == 36u64
+            } else if sp == SPECIES_SHRUB {
+                assert near >= 250u64 && near <= 700u64
+                assert far == 24u64
+            } else {
+                assert near >= 900u64 && near <= 1900u64
+                assert far == 36u64
+            }
+            assert far >= 24u64 && far <= 60u64
+            i += 1u64
+        }
+        sp += 1u64
+    }
+}
+
+test "far LOD: single shade slot selected by instance shade bias" {
+    let sp = 0u64
+    while sp < 4u64 {
+        let seed = 4242u64 + sp * 13u64
+        let fp = build_tree(sp, seed, LOD_FAR)
+        let shade = fp.params.shade
+        let want = shade_slot(0.20 + shade * 0.62)
+        let i = 0u64
+        while i < SLOT_COUNT {
+            if i == want {
+                assert tree_parts_slot_tris(fp, i) == tree_parts_tris(fp)
+            } else {
+                assert tree_parts_slot_tris(fp, i) == 0u64
+            }
+            i += 1u64
+        }
+        assert tree_parts_slot_tris(fp, 99u64) == 0u64
+        sp += 1u64
+    }
+}
+
+test "sanity: unknown species/lod fall back safely and empty structures" {
+    let tp = build_tree(77u64, 123u64, LOD_NEAR)
+    assert tp.species == SPECIES_BROADLEAF
+    assert tp.params.species == SPECIES_BROADLEAF
+    assert parts_valid(tp)
+    assert tree_parts_tris(tp) > 1200u64
+    // Any non-LOD_FAR value builds the detailed mesh.
+    let tp2 = build_tree(SPECIES_BROADLEAF, 123u64, 9u64)
+    assert tp2.lod == 9u64
+    assert parts_same(tp, tp2)
+    assert tree_parts_tris(tp2) == tree_parts_tris(tp)
+    let ep = tree_parts_empty()
+    assert ep.slots.len() == SLOT_COUNT
+    assert tree_parts_tris(ep) == 0u64
+    assert tree_parts_verts(ep) == 0u64
+    let zb = tree_parts_bounds(ep)
+    assert zb.min_x == 0.0 && zb.max_y == 0.0
+    let eb = tree_batch_new()
+    assert eb.count == 0u64 && tree_batch_tris(eb) == 0u64
+    assert eb.slots.len() == SLOT_COUNT
+    assert tree_batch_slot_tris(eb, 2u64) == 0u64
+}
+
+// ---------------------------------------------------------------- fixtures measured
+
+test "fixtures: measured geometry cases, species stats and 120-tree batch" {
+    provide { std.sys.Host } {
+        let raw = std.sys.Fs.read_text("tests/fixtures/flora_measured.json")?
+        let root = std.json.Cursor.new(std.bytes.of_str(raw))
+        let cases = root.field("geometry_cases")?
+        let more = true
+        let seen = 0u64
+        while more {
+            let nxt = cases.next_elem()?
+            if nxt is .Some(e) {
+                let sp = e.field("species")?.as_u64()?
+                let seed = e.field("seed")?.as_u64()?
+                let tp = build_tree(sp, seed, LOD_NEAR)
+                let fp = build_tree(sp, seed, LOD_FAR)
+                assert tree_parts_tris(tp) == e.field("near_tris")?.as_u64()?
+                assert tree_parts_verts(tp) == e.field("near_verts")?.as_u64()?
+                assert tree_parts_tris(fp) == e.field("far_tris")?.as_u64()?
+                assert tree_parts_verts(fp) == e.field("far_verts")?.as_u64()?
+                let ns = e.field("near_slots")?
+                let fs = e.field("far_slots")?
+                let i = 0u64
+                while i < SLOT_COUNT {
+                    assert tree_parts_slot_tris(tp, i) == ns.index(i)?.as_u64()?
+                    assert tree_parts_slot_tris(fp, i) == fs.index(i)?.as_u64()?
+                    i += 1u64
+                }
+                let b = tree_parts_bounds(tp)
+                let bb = e.field("bounds")?
+                assert approx(b.min_x, bb.index(0)?.as_f64()?, 1.0e-6)
+                assert approx(b.min_y, bb.index(1)?.as_f64()?, 1.0e-6)
+                assert approx(b.min_z, bb.index(2)?.as_f64()?, 1.0e-6)
+                assert approx(b.max_x, bb.index(3)?.as_f64()?, 1.0e-6)
+                assert approx(b.max_y, bb.index(4)?.as_f64()?, 1.0e-6)
+                assert approx(b.max_z, bb.index(5)?.as_f64()?, 1.0e-6)
+                seen += 1u64
+            } else {
+                more = false
+            }
+        }
+        assert seen == 12u64
+
+        let starr = root.field("species_tris")?
+        let si = 0u64
+        while si < SPECIES_COUNT {
+            let e = starr.index(si)?
+            let sp = e.field("species")?.as_u64()?
+            assert sp == si
+            let mn = 1000000u64
+            let mx = 0u64
+            let sum = 0u64
+            let k = 0u64
+            while k < 24u64 {
+                let seed = 1000u64 + k * 37u64 + sp * 11u64
+                let t = tree_parts_tris(build_tree(sp, seed, LOD_NEAR))
+                if t < mn { mn = t }
+                if t > mx { mx = t }
+                sum += t
+                k += 1u64
+            }
+            assert mn == e.field("near_min")?.as_u64()?
+            assert mx == e.field("near_max")?.as_u64()?
+            assert sum == e.field("near_sum")?.as_u64()?
+            assert e.field("near_count")?.as_u64()? == 24u64
+            let ft = tree_parts_tris(build_tree(sp, 1000u64 + sp * 11u64, LOD_FAR))
+            assert ft == e.field("far_tris")?.as_u64()?
+            si += 1u64
+        }
+
+        // 120-tree mixed batch (72 near: 24 broadleaf + 24 conifer + 24 shrub; 48 far).
+        let b = tree_batch_new()
+        let k = 0u64
+        while k < 24u64 {
+            let seed = 5000u64 + k * 131u64
+            let x = -80.0 + k.to_f64() * 6.7
+            let z = 20.0 + (k % 5u64).to_f64() * 9.0
+            tree_batch_add(mut b, SPECIES_BROADLEAF, seed, LOD_NEAR, x, z, 1.0)
+            tree_batch_add(mut b, SPECIES_CONIFER, seed + 17u64, LOD_NEAR, x, z + 30.0, 1.0)
+            tree_batch_add(mut b, SPECIES_SHRUB, seed + 33u64, LOD_NEAR, x, z + 60.0, 1.0)
+            k += 1u64
+        }
+        let f = 0u64
+        while f < 48u64 {
+            let seq = f % 3u64
+            tree_batch_add(mut b, seq, 9000u64 + f * 53u64, LOD_FAR, -120.0 + f.to_f64() * 5.0, -40.0 - f.to_f64() * 2.0, 1.0)
+            f += 1u64
+        }
+        let batch = root.field("batch120")?
+        assert b.count == batch.field("count")?.as_u64()?
+        assert b.near_count == batch.field("near_count")?.as_u64()?
+        assert b.far_count == batch.field("far_count")?.as_u64()?
+        let tris = tree_batch_tris(b)
+        assert tris == batch.field("tris")?.as_u64()?
+        assert b.near_tris == batch.field("near_tris")?.as_u64()?
+        assert b.far_tris == batch.field("far_tris")?.as_u64()?
+        assert tree_batch_verts(b) == batch.field("verts")?.as_u64()?
+        let slots = batch.field("slot_tris")?
+        let slot_sum = 0u64
+        let used = 0u64
+        let i = 0u64
+        while i < SLOT_COUNT {
+            let st = tree_batch_slot_tris(b, i)
+            assert st == slots.index(i)?.as_u64()?
+            slot_sum += st
+            if st > 0u64 { used += 1u64 }
+            i += 1u64
+        }
+        assert slot_sum == tris
+        assert used <= 8u64
+        assert b.slots.len() == 8u64
+        assert tris <= 150000u64
+        assert b.near_tris + b.far_tris == tris
+        let bb = tree_batch_bounds(b)
+        let fb = batch.field("bounds")?
+        assert approx(bb.min_x, fb.index(0)?.as_f64()?, 1.0e-5)
+        assert approx(bb.min_y, fb.index(1)?.as_f64()?, 1.0e-5)
+        assert approx(bb.min_z, fb.index(2)?.as_f64()?, 1.0e-5)
+        assert approx(bb.max_x, fb.index(3)?.as_f64()?, 1.0e-5)
+        assert approx(bb.max_y, fb.index(4)?.as_f64()?, 1.0e-5)
+        assert approx(bb.max_z, fb.index(5)?.as_f64()?, 1.0e-5)
+    }
+}
+
+// ---------------------------------------------------------------- batch/lod
+
+test "batch: totals, per-slot sums, scale and bounds" {
+    let b = tree_batch_new()
+    let seeds: [u64; 3] = [101u64, 202u64, 303u64]
+    let species: [u64; 3] = [SPECIES_BROADLEAF, SPECIES_CONIFER, SPECIES_SHRUB]
+    let lods: [u64; 3] = [LOD_NEAR, LOD_NEAR, LOD_FAR]
+    let i = 0u64
+    let exp_near = 0u64
+    let exp_far = 0u64
+    let exp_verts = 0u64
+    while i < 3u64 {
+        tree_batch_add(mut b, species[i], seeds[i], lods[i], i.to_f64() * 10.0, -i.to_f64() * 4.0, 1.0)
+        let tp = build_tree(species[i], seeds[i], lods[i])
+        if lods[i] == LOD_FAR { exp_far += tree_parts_tris(tp) } else { exp_near += tree_parts_tris(tp) }
+        exp_verts += tree_parts_verts(tp)
+        i += 1u64
+    }
+    // A scaled instance too.
+    tree_batch_add(mut b, SPECIES_BROADLEAF, 404u64, LOD_NEAR, 25.0, 7.0, 2.0)
+    let big = build_tree(SPECIES_BROADLEAF, 404u64, LOD_NEAR)
+    exp_near += tree_parts_tris(big)
+    exp_verts += tree_parts_verts(big)
+    assert b.count == 4u64
+    assert b.near_count == 3u64 && b.far_count == 1u64
+    assert b.near_tris == exp_near && b.far_tris == exp_far
+    assert tree_batch_tris(b) == exp_near + exp_far
+    assert tree_batch_verts(b) == exp_verts
+    assert tree_batch_slot_tris(b, 99u64) == 0u64
+    let bb = tree_batch_bounds(b)
+    assert bb.min_x <= -1.0 && bb.max_x >= 25.0
+    assert bb.min_z <= -8.0 && bb.max_z >= 7.0
+    // Scaled 2x broadleaf reaches roughly twice its height.
+    assert bb.max_y >= big.params.height * 2.0 * 0.55
+}
+
+test "lod: distance thresholds select near/far/cull" {
+    let l0 = lod_for_distance(0.0, 20.0, 80.0)
+    assert l0.is_some()
+    if l0 is .Some(l) { assert l == LOD_NEAR }
+    let l1 = lod_for_distance(20.0, 20.0, 80.0)
+    if l1 is .Some(l) { assert l == LOD_NEAR }
+    let l2 = lod_for_distance(20.0001, 20.0, 80.0)
+    if l2 is .Some(l) { assert l == LOD_FAR }
+    let l3 = lod_for_distance(80.0, 20.0, 80.0)
+    if l3 is .Some(l) { assert l == LOD_FAR }
+    assert lod_for_distance(80.0001, 20.0, 80.0).is_none()
+    let l4 = lod_for_distance(-5.0, 20.0, 80.0)
+    if l4 is .Some(l) { assert l == LOD_NEAR }
+    // Degenerate order: near threshold wins up to full_dist.
+    let l5 = lod_for_distance(30.0, 40.0, 20.0)
+    if l5 is .Some(l) { assert l == LOD_NEAR }
+    assert lod_for_distance(50.0, 40.0, 20.0).is_none()
+}
+
+test "meshes: append_xf merges buffers with rebased indices and bounds" {
+    let src = build_tree(SPECIES_SHRUB, 303u64, LOD_FAR)
+    let dst = mesh_new()
+    dst.append_xf(src.slots[shade_slot(0.20 + src.params.shade * 0.62)], 1.0, 0.0, 10.0, 0.0, -3.0, 2.0)
+    assert mesh_tris(dst) == 24u64
+    assert mesh_verts(dst) == 72u64
+    assert mesh_valid(dst)
+    let b = mesh_bounds(dst)
+    assert approx(b.min_x, 10.0 + mesh_bounds(src.slots[shade_slot(0.20 + src.params.shade * 0.62)]).min_x * 2.0, 1.0e-3)
+    assert b.max_y > 1.0
+    // Appending twice doubles triangles and shifts indices cleanly.
+    dst.append_xf(src.slots[shade_slot(0.20 + src.params.shade * 0.62)], 1.0, 0.0, -10.0, 0.0, 3.0, 1.0)
+    assert mesh_tris(dst) == 48u64
+    assert mesh_valid(dst)
+}
+
+test "bounds: union and empty mesh bounds behave as documented" {
+    let e = mesh_bounds(mesh_new())
+    assert e.min_x == 0.0 && e.max_x == 0.0
+    let m = mesh_new()
+    let uv: [f32; 2] = [0.0, 0.0]
+    m.oriented_tri(geom.Vec3.new(0.0, 0.0, 0.0), geom.Vec3.new(1.0, 0.0, 0.0), geom.Vec3.new(0.0, 1.0, 0.0),
+        geom.Vec3.new(0.0, 0.0, 1.0), uv, uv, uv)
+    let b = mesh_bounds(m)
+    assert mesh_tris(m) == 1u64 && mesh_verts(m) == 3u64
+    assert b.min_x == 0.0 && b.max_x == 1.0 && b.max_y == 1.0
+    let other = Bounds { min_x: -1.0, min_y: 0.0, min_z: -2.0, max_x: 2.0, max_y: 3.0, max_z: 1.0 }
+    let u = b.union(other)
+    assert u.min_x == -1.0 && u.min_y == 0.0 && u.min_z == -2.0
+    assert u.max_x == 2.0 && u.max_y == 3.0 && u.max_z == 1.0
+    let eu = Bounds.empty().union(other)
+    assert eu.min_x == -1.0 && eu.max_y == 3.0
+}

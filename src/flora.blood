@@ -1,0 +1,1646 @@
+/// flora — procedural multi-species vegetation geometry: deterministic seeded
+/// tree/shrub parameter tables, detailed near/far meshes (broadleaf, conifer,
+/// shrub, columnar), a 6-shade foliage + 2-bark tint-slot model and per-slot
+/// batch merging. Pure and total: no services, no failures, no I/O.
+namespace flora
+
+// ---------------------------------------------------------------- constants
+
+/// Species ids. Unknown ids are treated as `SPECIES_BROADLEAF`.
+pub const SPECIES_BROADLEAF: u64 = 0
+pub const SPECIES_CONIFER: u64 = 1
+pub const SPECIES_SHRUB: u64 = 2
+pub const SPECIES_COLUMNAR: u64 = 3
+pub const SPECIES_COUNT: u64 = 4
+
+/// Level-of-detail ids: detailed near mesh or simplified far silhouette.
+pub const LOD_NEAR: u64 = 0
+pub const LOD_FAR: u64 = 1
+
+/// Tint slot table (8 slots, one draw per non-empty slot):
+/// - 0 bark trunk (`#4a4238`),
+/// - 1 bark branch (`#5d5241`),
+/// - 2..7 foliage ramp from dark underside (`#2e3c28`) through the base
+///   `#4d6140` (slot 5) to sunlit top (`#6b804f`).
+pub const SLOT_BARK_TRUNK: u64 = 0
+pub const SLOT_BARK_BRANCH: u64 = 1
+pub const SLOT_FOLIAGE_DARK: u64 = 2
+pub const SLOT_FOLIAGE_BASE: u64 = 5
+pub const SLOT_FOLIAGE_LIGHT: u64 = 7
+pub const SLOT_COUNT: u64 = 8
+
+/// Full turn in radians.
+pub const TAU: f64 = 6.283185307179586
+
+// ---------------------------------------------------------------- rng
+
+/// SplitMix64 deterministic generator. `mut` receivers advance the caller's
+/// state; copying an `Rng` clones the stream position.
+@derive(Copy)
+pub struct Rng {
+    pub state: u64
+}
+
+/// Creates a generator from a 64-bit seed.
+pub fn rng_new(seed: u64) -> Rng { Rng { state: seed } }
+
+/// Advances the generator and returns the next 64-bit output (SplitMix64).
+pub fn rng_next(mut r: Rng) -> u64 {
+    r.state = r.state.wrapping_add(0x9E3779B97F4A7C15u64)
+    let z = r.state
+    let z1 = (z ^ (z >> 30u64)).wrapping_mul(0xBF58476D1CE4E5B9u64)
+    let z2 = (z1 ^ (z1 >> 27u64)).wrapping_mul(0x94D049BB133111EBu64)
+    z2 ^ (z2 >> 31u64)
+}
+
+/// Uniform `f64` in `[0, 1)` using the top 53 output bits.
+pub fn rng_unit(mut r: Rng) -> f64 {
+    (rng_next(mut r) >> 11u64).to_f64() * (1.0 / 9007199254740992.0)
+}
+
+/// Uniform signed value in `[0, 1) * 2 - 1` (range `[-1, 1)`).
+pub fn rng_signed(mut r: Rng) -> f64 { rng_unit(mut r) * 2.0 - 1.0 }
+
+/// Integer hash of three 64-bit values (SplitMix64 mixer).
+pub fn hash_u(a: u64, b: u64, c: u64) -> u64 {
+    let x = a.wrapping_mul(0x9E3779B97F4A7C15u64)
+        ^ b.wrapping_mul(0xC2B2AE3D27D4EB4Fu64)
+        ^ c.wrapping_mul(0x165667B19E3779F9u64)
+    let x1 = (x ^ (x >> 30u64)).wrapping_mul(0xBF58476D1CE4E5B9u64)
+    let x2 = (x1 ^ (x1 >> 27u64)).wrapping_mul(0x94D049BB133111EBu64)
+    x2 ^ (x2 >> 31u64)
+}
+
+/// Deterministic combination of a seed with a stream id.
+pub fn seed_mix(a: u64, b: u64) -> u64 { hash_u(a, b, 0x243F6A8885A308D3u64) }
+
+/// Hash of three u64s mapped to a uniform `f64` in `[0, 1)`.
+pub fn hash_unit(a: u64, b: u64, c: u64) -> f64 {
+    (hash_u(a, b, c) >> 11u64).to_f64() * (1.0 / 9007199254740992.0)
+}
+
+// ---------------------------------------------------------------- colour
+
+priv fn clamp01(x: f64) -> f64 {
+    if x != x { 0.0 } else if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x }
+}
+
+priv fn hex_nibble(c: u8) -> f64 {
+    if c >= 48u8 && c <= 57u8 { (c - 48u8).to_f64() }
+    else if c >= 97u8 && c <= 102u8 { (c - 97u8 + 10u8).to_f64() }
+    else if c >= 65u8 && c <= 70u8 { (c - 65u8 + 10u8).to_f64() }
+    else { 0.0 }
+}
+
+priv fn srgb_to_linear(c: f64) -> f64 {
+    let x = clamp01(c)
+    if x <= 0.04045 { x / 12.92 } else { std.f64.pow((x + 0.055) / 1.055, 2.4) }
+}
+
+/// Parses `#rrggbb` into linear-light f32 channels (IEC 61966-2-1).
+priv fn hex_linear(hex: str) -> [f32; 3] {
+    let b = std.bytes.of_str(hex)
+    let r = (hex_nibble(b[1]) * 16.0 + hex_nibble(b[2])) / 255.0
+    let g = (hex_nibble(b[3]) * 16.0 + hex_nibble(b[4])) / 255.0
+    let bl = (hex_nibble(b[5]) * 16.0 + hex_nibble(b[6])) / 255.0
+    [srgb_to_linear(r).to_f32(), srgb_to_linear(g).to_f32(), srgb_to_linear(bl).to_f32()]
+}
+
+/// Linear-light RGB tint for tint slot `slot`:
+/// 0 trunk bark `#4a4238`, 1 branch bark `#5d5241`, 2..7 foliage ramp
+/// `#2e3c28, #38472f, #425236, #4d6140, #5a6e46, #6b804f`. Values past 7
+/// clamp to slot 7. The multiplier is intended for a linear-lit mesh whose
+/// albedo is white/untextured (slot-tinted solid geometry).
+pub fn slot_tint(slot: u64) -> [f32; 3] {
+    if slot == 0u64 { hex_linear("#4a4238") }
+    else if slot == 1u64 { hex_linear("#5d5241") }
+    else if slot == 2u64 { hex_linear("#2e3c28") }
+    else if slot == 3u64 { hex_linear("#38472f") }
+    else if slot == 4u64 { hex_linear("#425236") }
+    else if slot == 5u64 { hex_linear("#4d6140") }
+    else if slot == 6u64 { hex_linear("#5a6e46") }
+    else { hex_linear("#6b804f") }
+}
+
+/// Maps a shade value in `[0, 1]` to a foliage tint slot in `2..=7`
+/// (six equal bands; outside values clamp, NaN maps to slot 2).
+pub fn shade_slot(v: f64) -> u64 {
+    let x = clamp01(v)
+    let i = std.f64.floor(x * 6.0).to_u64()
+    let k = if i > 5u64 { 5u64 } else { i }
+    2u64 + k
+}
+
+// ---------------------------------------------------------------- species
+
+/// Species parameter preset: height law, trunk and crown proportions, lean
+/// budget, trunk flare/side counts. See README for the full table.
+pub struct SpeciesSpec {
+    pub species: u64
+    pub height_min: f64
+    pub height_span: f64
+    pub height_exp: f64
+    pub trunk_frac_min: f64
+    pub trunk_frac_span: f64
+    pub trunk_r_frac_min: f64
+    pub trunk_r_frac_span: f64
+    pub crown_r_frac_min: f64
+    pub crown_r_frac_span: f64
+    pub lean_max: f64
+    pub flare: f64
+    pub sides: u64
+}
+
+/// Returns the preset for `species` (unknown ids return broadleaf's preset).
+pub fn species_spec(species: u64) -> SpeciesSpec {
+    if species == SPECIES_CONIFER {
+        SpeciesSpec {
+            species: SPECIES_CONIFER,
+            height_min: 10.0, height_span: 8.0, height_exp: 1.2,
+            trunk_frac_min: 0.97, trunk_frac_span: 0.0,
+            trunk_r_frac_min: 0.013, trunk_r_frac_span: 0.005,
+            crown_r_frac_min: 0.17, crown_r_frac_span: 0.06,
+            lean_max: 0.061, flare: 1.45, sides: 9u64
+        }
+    } else if species == SPECIES_SHRUB {
+        SpeciesSpec {
+            species: SPECIES_SHRUB,
+            height_min: 0.62, height_span: 1.58, height_exp: 1.15,
+            trunk_frac_min: 0.0, trunk_frac_span: 0.0,
+            trunk_r_frac_min: 0.0, trunk_r_frac_span: 0.0,
+            crown_r_frac_min: 0.62, crown_r_frac_span: 0.30,
+            lean_max: 0.017, flare: 1.0, sides: 4u64
+        }
+    } else if species == SPECIES_COLUMNAR {
+        SpeciesSpec {
+            species: SPECIES_COLUMNAR,
+            height_min: 7.0, height_span: 8.0, height_exp: 1.2,
+            trunk_frac_min: 0.24, trunk_frac_span: 0.09,
+            trunk_r_frac_min: 0.014, trunk_r_frac_span: 0.005,
+            crown_r_frac_min: 0.10, crown_r_frac_span: 0.04,
+            lean_max: 0.052, flare: 1.5, sides: 8u64
+        }
+    } else {
+        SpeciesSpec {
+            species: SPECIES_BROADLEAF,
+            height_min: 8.0, height_span: 10.0, height_exp: 1.35,
+            trunk_frac_min: 0.30, trunk_frac_span: 0.12,
+            trunk_r_frac_min: 0.016, trunk_r_frac_span: 0.007,
+            crown_r_frac_min: 0.24, crown_r_frac_span: 0.09,
+            lean_max: 0.0875, flare: 1.6, sides: 9u64
+        }
+    }
+}
+
+/// Seeded per-instance vegetation parameters (dimensions in metres, angles
+/// in radians, `shade`/`lobe_density`/`branch_spread` in `[0, 1]`).
+pub struct TreeParams {
+    pub species: u64
+    pub seed: u64
+    pub height: f64
+    pub trunk_h: f64
+    pub trunk_r: f64
+    pub crown_r: f64
+    pub crown_h: f64
+    pub lean_x: f64
+    pub lean_z: f64
+    pub yaw: f64
+    pub shade: f64
+    pub tiers: u64
+    pub lobes: u64
+    pub variant: u64
+    pub crown_ox: f64
+    pub crown_oz: f64
+    pub crown_skew: f64
+    pub branch_spread: f64
+    pub lobe_density: f64
+    pub sapling: bool
+}
+
+/// Deterministic instance parameters for `(species, seed)`: height, trunk and
+/// crown dimensions, 0..=`lean_max` lean (≤ 5° horizontal offset), seeded yaw,
+/// foliage shade bias, tier/limb/whorl counts, sub-form variant, crown
+/// asymmetry offset, crown skew, branch spread, lobe density and sapling flag
+/// (trees only: 56 % height, 18 % wider crown). Unknown species → broadleaf.
+pub fn tree_params(species: u64, seed: u64) -> TreeParams {
+    let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
+    let spec = species_spec(sp)
+    let r = rng_new(seed_mix(seed, sp + 1u64))
+    let u0 = rng_unit(mut r)
+    let u1 = rng_unit(mut r)
+    let u2 = rng_unit(mut r)
+    let u3 = rng_unit(mut r)
+    let u4 = rng_unit(mut r)
+    let u5 = rng_unit(mut r)
+    let u6 = rng_unit(mut r)
+    let u7 = rng_unit(mut r)
+    let u8 = rng_unit(mut r)
+    let u9 = rng_unit(mut r)
+    let u10 = rng_unit(mut r)
+    let u11 = rng_unit(mut r)
+    let u12 = rng_unit(mut r)
+    let u13 = rng_unit(mut r)
+    let u14 = rng_unit(mut r)
+    let u15 = rng_unit(mut r)
+
+    let variant = 0u64
+    let tiers = 0u64
+    let lobes = 0u64
+    if sp == SPECIES_CONIFER {
+        tiers = 9u64 + std.f64.floor(u4 * 6.0).to_u64()
+        variant = if u15 < 0.5 { 0u64 } else { 1u64 }
+        lobes = 5u64 + std.f64.floor(u12 * 2.0).to_u64()
+    } else if sp == SPECIES_SHRUB {
+        variant = if u4 < 0.34 { 0u64 } else if u4 < 0.67 { 1u64 } else { 2u64 }
+        lobes = 5u64 + std.f64.floor(u12 * 2.0).to_u64()
+    } else if sp == SPECIES_COLUMNAR {
+        tiers = 4u64 + std.f64.floor(u4 * 2.0).to_u64()
+        lobes = 2u64 + std.f64.floor(u12 * 2.0).to_u64()
+    } else {
+        tiers = 5u64 + std.f64.floor(u4 * 2.0).to_u64()
+        variant = if u15 < 0.5 { 0u64 } else { 1u64 }
+        lobes = 2u64 + std.f64.floor(u12 * 2.0).to_u64()
+    }
+
+    let base_h = if sp == SPECIES_SHRUB {
+        if variant == 1u64 { 0.62 + std.f64.pow(u0, 1.10) * 0.78 }
+        else if variant == 0u64 { 0.85 + std.f64.pow(u0, 1.15) * 0.95 }
+        else { 1.0 + std.f64.pow(u0, 1.15) * 1.20 }
+    } else {
+        spec.height_min + std.f64.pow(u0, spec.height_exp) * spec.height_span
+    }
+    let sapling = if sp == SPECIES_SHRUB { false } else { u14 < 0.16 }
+    let height = if sapling { base_h * 0.56 } else { base_h }
+    let trunk_h = if sp == SPECIES_CONIFER { height * 0.97 }
+        else if sp == SPECIES_SHRUB { 0.0 }
+        else { height * (spec.trunk_frac_min + spec.trunk_frac_span * u2) * (if sapling { 0.92 } else { 1.0 }) }
+    let trunk_r = if sp == SPECIES_SHRUB { 0.0 }
+        else { height * (spec.trunk_r_frac_min + spec.trunk_r_frac_span * u3) }
+    let crown_r = height * (spec.crown_r_frac_min + spec.crown_r_frac_span * u1)
+    if sapling { crown_r *= 1.18 }
+    let crown_h = if sp == SPECIES_CONIFER { height * (0.76 + 0.10 * (1.0 - u2)) }
+        else if sp == SPECIES_SHRUB { height }
+        else { height - trunk_h }
+    let lean_frac = spec.lean_max * u5
+    let lean_ang = u6 * TAU
+    let lean_x = height * lean_frac * std.f64.cos(lean_ang)
+    let lean_z = height * lean_frac * std.f64.sin(lean_ang)
+    let yaw = u7 * TAU
+    let shade = u8
+    let asym = crown_r * (0.10 + 0.20 * u9)
+    let aa = u10 * TAU
+    let crown_ox = std.f64.cos(aa) * asym
+    let crown_oz = std.f64.sin(aa) * asym
+    if sp == SPECIES_CONIFER { crown_ox *= 0.6; crown_oz *= 0.6 }
+    else if sp == SPECIES_COLUMNAR { crown_ox *= 0.5; crown_oz *= 0.5 }
+    else if sp == SPECIES_SHRUB { crown_ox *= 0.75; crown_oz *= 0.75 }
+    let crown_skew = (u11 - 0.5) * 2.0
+    let branch_spread = u13
+    let lobe_density = u15
+    TreeParams {
+        species: sp, seed: seed,
+        height: height, trunk_h: trunk_h, trunk_r: trunk_r,
+        crown_r: crown_r, crown_h: crown_h,
+        lean_x: lean_x, lean_z: lean_z, yaw: yaw, shade: shade,
+        tiers: tiers, lobes: lobes, variant: variant,
+        crown_ox: crown_ox, crown_oz: crown_oz, crown_skew: crown_skew,
+        branch_spread: branch_spread, lobe_density: lobe_density,
+        sapling: sapling
+    }
+}
+
+// ---------------------------------------------------------------- mesh types
+
+/// Packed triangle mesh: xyz positions, xyz unit normals, uv pairs and u32
+/// triangle indices. All slots use UV `[0, 0]` (tint-only solids).
+pub struct MeshBuf {
+    pub positions: Vec<f32>
+    pub normals: Vec<f32>
+    pub uvs: Vec<f32>
+    pub indices: Vec<u32>
+}
+
+/// Empty mesh buffer.
+pub fn mesh_new() -> MeshBuf {
+    MeshBuf {
+        positions: Vec.with_capacity<f32>(0u64),
+        normals: Vec.with_capacity<f32>(0u64),
+        uvs: Vec.with_capacity<f32>(0u64),
+        indices: Vec.with_capacity<u32>(0u64)
+    }
+}
+
+/// Triangle count (`indices.len() / 3`).
+pub fn mesh_tris(m: MeshBuf) -> u64 { m.indices.len() / 3u64 }
+
+/// Vertex count (`positions.len() / 3`).
+pub fn mesh_verts(m: MeshBuf) -> u64 { m.positions.len() / 3u64 }
+
+/// Axis-aligned bounds of a mesh.
+@derive(Copy)
+pub struct Bounds {
+    pub min_x: f64
+    pub min_y: f64
+    pub min_z: f64
+    pub max_x: f64
+    pub max_y: f64
+    pub max_z: f64
+}
+
+/// Zero bounds (used for empty meshes).
+pub fn Bounds.empty() -> Bounds {
+    Bounds { min_x: 0.0, min_y: 0.0, min_z: 0.0, max_x: 0.0, max_y: 0.0, max_z: 0.0 }
+}
+
+/// Component-wise hull of two boxes.
+pub fn Bounds.union(a: Bounds, b: Bounds) -> Bounds {
+    Bounds {
+        min_x: if a.min_x < b.min_x { a.min_x } else { b.min_x },
+        min_y: if a.min_y < b.min_y { a.min_y } else { b.min_y },
+        min_z: if a.min_z < b.min_z { a.min_z } else { b.min_z },
+        max_x: if a.max_x > b.max_x { a.max_x } else { b.max_x },
+        max_y: if a.max_y > b.max_y { a.max_y } else { b.max_y },
+        max_z: if a.max_z > b.max_z { a.max_z } else { b.max_z }
+    }
+}
+
+/// Bounds of a mesh's positions; empty mesh → zero bounds.
+pub fn mesh_bounds(m: MeshBuf) -> Bounds {
+    let nv = m.positions.len() / 3u64
+    if nv == 0u64 { return Bounds.empty() }
+    let b = Bounds {
+        min_x: m.positions[0].to_f64(), min_y: m.positions[1].to_f64(), min_z: m.positions[2].to_f64(),
+        max_x: m.positions[0].to_f64(), max_y: m.positions[1].to_f64(), max_z: m.positions[2].to_f64()
+    }
+    let i = 1u64
+    while i < nv {
+        let x = m.positions[i * 3u64].to_f64()
+        let y = m.positions[i * 3u64 + 1u64].to_f64()
+        let z = m.positions[i * 3u64 + 2u64].to_f64()
+        if x < b.min_x { b.min_x = x }
+        if y < b.min_y { b.min_y = y }
+        if z < b.min_z { b.min_z = z }
+        if x > b.max_x { b.max_x = x }
+        if y > b.max_y { b.max_y = y }
+        if z > b.max_z { b.max_z = z }
+        i += 1u64
+    }
+    b
+}
+
+// ---------------------------------------------------------------- mesh build
+
+/// Appends a vertex with position, normal and uv; returns its index.
+pub fn MeshBuf.vertex(
+    mut m: MeshBuf,
+    x: f32, y: f32, z: f32,
+    nx: f32, ny: f32, nz: f32,
+    u: f32, v: f32
+) -> u32 {
+    let i = (m.positions.len() / 3u64).to_u32()
+    m.positions.push(x)
+    m.positions.push(y)
+    m.positions.push(z)
+    m.normals.push(nx)
+    m.normals.push(ny)
+    m.normals.push(nz)
+    m.uvs.push(u)
+    m.uvs.push(v)
+    i
+}
+
+/// Appends one flat-shaded triangle with an explicit unit normal and UVs.
+pub fn MeshBuf.flat_tri(
+    mut m: MeshBuf,
+    a: geom.Vec3, b: geom.Vec3, c: geom.Vec3,
+    n: geom.Vec3,
+    ua: [f32; 2], ub: [f32; 2], uc: [f32; 2]
+) -> () {
+    let ia = m.vertex(a.x.to_f32(), a.y.to_f32(), a.z.to_f32(), n.x.to_f32(), n.y.to_f32(), n.z.to_f32(), ua[0], ua[1])
+    let ib = m.vertex(b.x.to_f32(), b.y.to_f32(), b.z.to_f32(), n.x.to_f32(), n.y.to_f32(), n.z.to_f32(), ub[0], ub[1])
+    let ic = m.vertex(c.x.to_f32(), c.y.to_f32(), c.z.to_f32(), n.x.to_f32(), n.y.to_f32(), n.z.to_f32(), uc[0], uc[1])
+    m.indices.push(ia)
+    m.indices.push(ib)
+    m.indices.push(ic)
+}
+
+/// Flat-shaded triangle whose winding and normal agree with `desired`
+/// (outward hint); zero-area triangles are skipped.
+pub fn MeshBuf.oriented_tri(
+    mut m: MeshBuf,
+    a: geom.Vec3, b: geom.Vec3, c: geom.Vec3,
+    desired: geom.Vec3,
+    ua: [f32; 2], ub: [f32; 2], uc: [f32; 2]
+) -> () {
+    let n0 = b.sub(a).cross(c.sub(a))
+    let len = n0.length()
+    if len <= 1.0e-12 { return }
+    let mut_b = b
+    let mut_c = c
+    let mut_ub = ub
+    let mut_uc = uc
+    let mut_n = n0
+    if n0.dot(desired) < 0.0 {
+        mut_b = c
+        mut_c = b
+        mut_ub = uc
+        mut_uc = ub
+        mut_n = n0.scale(-1.0)
+    }
+    let n = mut_n.scale(1.0 / len)
+    m.flat_tri(a, mut_b, mut_c, n, ua, mut_ub, mut_uc)
+}
+
+/// Quad `(p0, p1, p2, p3)` around the perimeter as two flat triangles with
+/// per-corner UVs, oriented toward `desired`.
+pub fn MeshBuf.quad(
+    mut m: MeshBuf,
+    p0: geom.Vec3, p1: geom.Vec3, p2: geom.Vec3, p3: geom.Vec3,
+    desired: geom.Vec3,
+    u0: [f32; 2], u1: [f32; 2], u2: [f32; 2], u3: [f32; 2]
+) -> () {
+    m.oriented_tri(p0, p1, p2, desired, u0, u1, u2)
+    m.oriented_tri(p0, p2, p3, desired, u0, u2, u3)
+}
+
+/// Appends `src` transformed by yaw `(c, s)`, uniform `scale` and translation
+/// `(tx, ty, tz)` into `dst` (normals rotated, indices rebased).
+pub fn MeshBuf.append_xf(
+    mut dst: MeshBuf,
+    src: MeshBuf,
+    c: f64, s: f64,
+    tx: f64, ty: f64, tz: f64,
+    scale: f64
+) -> () {
+    let base = (dst.positions.len() / 3u64).to_u32()
+    let nv = src.positions.len() / 3u64
+    let i = 0u64
+    while i < nv {
+        let x = src.positions[i * 3u64].to_f64()
+        let y = src.positions[i * 3u64 + 1u64].to_f64()
+        let z = src.positions[i * 3u64 + 2u64].to_f64()
+        dst.positions.push(((c * x + s * z) * scale + tx).to_f32())
+        dst.positions.push((y * scale + ty).to_f32())
+        dst.positions.push(((-s * x + c * z) * scale + tz).to_f32())
+        let nx = src.normals[i * 3u64].to_f64()
+        let ny = src.normals[i * 3u64 + 1u64].to_f64()
+        let nz = src.normals[i * 3u64 + 2u64].to_f64()
+        dst.normals.push((c * nx + s * nz).to_f32())
+        dst.normals.push(ny.to_f32())
+        dst.normals.push((-s * nx + c * nz).to_f32())
+        dst.uvs.push(src.uvs[i * 2u64])
+        dst.uvs.push(src.uvs[i * 2u64 + 1u64])
+        i += 1u64
+    }
+    let ni = src.indices.len()
+    let k = 0u64
+    while k < ni {
+        dst.indices.push(src.indices[k] + base)
+        k += 1u64
+    }
+}
+
+// ---------------------------------------------------------------- primitives
+
+/// Tapered prism from `a` to `b` with radial jitter. `flare > 1` adds a root
+/// flare ring near `a`; `sides >= 3`. Flat-shaded outward faces, UV [0,0].
+pub fn MeshBuf.prism(
+    mut m: MeshBuf,
+    a: geom.Vec3, b: geom.Vec3,
+    r0: f64, r1: f64,
+    sides: u64,
+    flare: f64,
+    mut rng: Rng,
+    jitter: f64
+) -> () {
+    let axis = b.sub(a)
+    let len = axis.length()
+    if len < 1.0e-9 || sides < 3u64 { return }
+    let ax = axis.scale(1.0 / len)
+    let helper = if std.f64.abs(ax.y) > 0.9 { geom.Vec3.new(1.0, 0.0, 0.0) } else { geom.Vec3.new(0.0, 1.0, 0.0) }
+    let ux = ax.cross(helper).normalize()
+    let vx = ax.cross(ux).normalize()
+    let nrings = if flare > 1.001 { 3u64 } else { 2u64 }
+    let ts: [f64; 3] = if nrings == 3u64 { [0.0, 0.28, 1.0] } else { [0.0, 1.0, 1.0] }
+    let rs: [f64; 3] = if nrings == 3u64 { [r0 * flare, r0, r1] } else { [r0, r1, r1] }
+    let jit = Vec.with_capacity<f64>(nrings * sides)
+    let k = 0u64
+    while k < nrings {
+        let j = 0u64
+        while j < sides {
+            jit.push(1.0 + rng_signed(mut rng) * jitter)
+            j += 1u64
+        }
+        k += 1u64
+    }
+    let uv: [f32; 2] = [0.0, 0.0]
+    let kr = 0u64
+    while kr + 1u64 < nrings {
+        let ca = a.add(axis.scale(ts[kr]))
+        let cb = a.add(axis.scale(ts[kr + 1u64]))
+        let ra = rs[kr]
+        let rb = rs[kr + 1u64]
+        let j = 0u64
+        while j < sides {
+            let a0 = j.to_f64() / sides.to_f64() * TAU
+            let a1 = (j + 1u64).to_f64() / sides.to_f64() * TAU
+            let d0 = ux.scale(std.f64.cos(a0)).add(vx.scale(std.f64.sin(a0)))
+            let d1 = ux.scale(std.f64.cos(a1)).add(vx.scale(std.f64.sin(a1)))
+            let p00 = ca.add(d0.scale(ra * jit[kr * sides + j]))
+            let p01 = ca.add(d1.scale(ra * jit[kr * sides + ((j + 1u64) % sides)]))
+            let p10 = cb.add(d0.scale(rb * jit[(kr + 1u64) * sides + j]))
+            let p11 = cb.add(d1.scale(rb * jit[(kr + 1u64) * sides + ((j + 1u64) % sides)]))
+            let mid = d0.add(d1)
+            m.quad(p00, p10, p11, p01, mid, uv, uv, uv, uv)
+            j += 1u64
+        }
+        kr += 1u64
+    }
+}
+
+priv fn trunk_ring_radius(k: u64, r_base: f64, r_top: f64, flare: f64) -> f64 {
+    if k == 0u64 { r_base * flare }
+    else if k == 1u64 { r_base * (1.0 + 0.22 * (flare - 1.0)) }
+    else if k == 2u64 { r_base * 0.90 }
+    else if k == 3u64 { r_base * 0.62 + (r_top - r_base * 0.62) * 0.35 }
+    else { r_top }
+}
+
+priv fn root_bulge(t: f64, roots: u64, phase: f64, angle: f64) -> f64 {
+    if roots == 0u64 || t > 0.15 { return 1.0 }
+    let damp = if t <= 0.0 { 1.0 } else { 1.0 - t / 0.15 }
+    let c = std.f64.cos(roots.to_f64() * (angle - phase))
+    let ridge = if c > 0.0 { c } else { 0.0 }
+    1.0 + 0.22 * ridge * damp
+}
+
+/// Trunk prism with 5 rings (horizontal cross-sections for crisp ground
+/// contact), base flare, real taper to `r_top` and `roots` angular root
+/// ridges on the lower rings. Flat-shaded outward faces, UV [0,0].
+pub fn MeshBuf.trunk_prism(
+    mut m: MeshBuf,
+    base: geom.Vec3, top: geom.Vec3,
+    r_base: f64, r_top: f64,
+    sides: u64,
+    flare: f64,
+    roots: u64,
+    mut rng: Rng,
+    jitter: f64
+) -> () {
+    let axis = top.sub(base)
+    let len = axis.length()
+    if len < 1.0e-9 || sides < 3u64 { return }
+    let nr = 5u64
+    let ts: [f64; 5] = [0.0, 0.06, 0.18, 0.55, 1.0]
+    let root_phase = rng_unit(mut rng) * TAU
+    let jit = Vec.with_capacity<f64>(nr * sides)
+    let k = 0u64
+    while k < nr {
+        let j = 0u64
+        while j < sides {
+            jit.push(1.0 + rng_signed(mut rng) * jitter)
+            j += 1u64
+        }
+        k += 1u64
+    }
+    let uv: [f32; 2] = [0.0, 0.0]
+    let kr = 0u64
+    while kr + 1u64 < nr {
+        let t0 = ts[kr]
+        let t1 = ts[kr + 1u64]
+        let c0 = base.add(axis.scale(t0))
+        let c1 = base.add(axis.scale(t1))
+        let rr0 = trunk_ring_radius(kr, r_base, r_top, flare)
+        let rr1 = trunk_ring_radius(kr + 1u64, r_base, r_top, flare)
+        let j = 0u64
+        while j < sides {
+            let a0 = j.to_f64() / sides.to_f64() * TAU
+            let a1 = (j + 1u64).to_f64() / sides.to_f64() * TAU
+            let d0 = geom.Vec3.new(std.f64.cos(a0), 0.0, std.f64.sin(a0))
+            let d1 = geom.Vec3.new(std.f64.cos(a1), 0.0, std.f64.sin(a1))
+            let f00 = root_bulge(t0, roots, root_phase, a0)
+            let f01 = root_bulge(t0, roots, root_phase, a1)
+            let f10 = root_bulge(t1, roots, root_phase, a0)
+            let f11 = root_bulge(t1, roots, root_phase, a1)
+            let p00 = c0.add(d0.scale(rr0 * f00 * jit[kr * sides + j]))
+            let p01 = c0.add(d1.scale(rr0 * f01 * jit[kr * sides + ((j + 1u64) % sides)]))
+            let p10 = c1.add(d0.scale(rr1 * f10 * jit[(kr + 1u64) * sides + j]))
+            let p11 = c1.add(d1.scale(rr1 * f11 * jit[(kr + 1u64) * sides + ((j + 1u64) % sides)]))
+            let mid = d0.add(d1)
+            m.quad(p00, p10, p11, p01, mid, uv, uv, uv, uv)
+            j += 1u64
+        }
+        kr += 1u64
+    }
+}
+
+/// Irregular foliage clump: `sides`-gon equator ring plus top and bottom
+/// apex offsets with per-vertex radius/height jitter. `2 * sides` tris
+/// (8/10/12 for sides 4/5/6). Outward flat normals, UV [0,0].
+pub fn MeshBuf.blob(
+    mut m: MeshBuf,
+    center: geom.Vec3,
+    rx: f64, ry: f64, rz: f64,
+    yaw: f64,
+    sides: u64,
+    mut rng: Rng
+) -> () {
+    if sides < 3u64 || rx <= 0.0 || ry <= 0.0 || rz <= 0.0 { return }
+    let uv: [f32; 2] = [0.0, 0.0]
+    let top = geom.Vec3.new(
+        center.x + rng_signed(mut rng) * rx * 0.32,
+        center.y + ry * (0.80 + 0.26 * rng_unit(mut rng)),
+        center.z + rng_signed(mut rng) * rz * 0.32
+    )
+    let bot = geom.Vec3.new(
+        center.x + rng_signed(mut rng) * rx * 0.28,
+        center.y - ry * (0.76 + 0.26 * rng_unit(mut rng)),
+        center.z + rng_signed(mut rng) * rz * 0.28
+    )
+    let eq = Vec.with_capacity<geom.Vec3>(sides)
+    let j = 0u64
+    while j < sides {
+        let a = yaw + j.to_f64() / sides.to_f64() * TAU + rng_signed(mut rng) * 0.16
+        let rf = 0.80 + 0.36 * rng_unit(mut rng)
+        let yj = center.y + rng_signed(mut rng) * ry * 0.20
+        eq.push(geom.Vec3.new(
+            center.x + std.f64.cos(a) * rx * rf,
+            yj,
+            center.z + std.f64.sin(a) * rz * rf
+        ))
+        j += 1u64
+    }
+    let j2 = 0u64
+    while j2 < sides {
+        let p = eq[j2]
+        let q = eq[(j2 + 1u64) % sides]
+        let mid = top.add(p).add(q).scale(1.0 / 3.0)
+        let dtop = mid.sub(center)
+        m.oriented_tri(top, p, q, dtop, uv, uv, uv)
+        let midb = bot.add(p).add(q).scale(1.0 / 3.0)
+        let dbot = midb.sub(center)
+        m.oriented_tri(bot, p, q, dbot, uv, uv, uv)
+        j2 += 1u64
+    }
+}
+
+/// Conifer bough: a drooping angular branch wedge from `hub` along azimuth
+/// `az` of length `len`, half-width `width`, half-thickness `thick` and
+/// downward `drop` (metres at the tip), built from 3 jittered diamond rings
+/// plus a tip cap (the hub end sits inside the tier core). 18 tris. Outward
+/// flat normals, UV [0,0].
+pub fn MeshBuf.bough(
+    mut m: MeshBuf,
+    hub: geom.Vec3,
+    az: f64,
+    len: f64,
+    width: f64,
+    thick: f64,
+    drop: f64,
+    mut rng: Rng
+) -> () {
+    if len < 1.0e-6 || width <= 0.0 || thick <= 0.0 { return }
+    let ca = std.f64.cos(az)
+    let sa = std.f64.sin(az)
+    let d = geom.Vec3.new(ca, 0.0, sa)
+    let t = geom.Vec3.new(-sa, 0.0, ca)
+    let up = geom.Vec3.new(0.0, 1.0, 0.0)
+    let uv: [f32; 2] = [0.0, 0.0]
+    let ss: [f64; 3] = [0.0, 0.48, 1.0]
+    let wf: [f64; 3] = [0.42, 1.0, 0.20]
+    let tf: [f64; 3] = [0.55, 1.0, 0.26]
+    let verts = Vec.with_capacity<geom.Vec3>(12)
+    let centers = Vec.with_capacity<geom.Vec3>(3)
+    let k = 0u64
+    while k < 3u64 {
+        let s = ss[k]
+        let drop_y = -drop * std.f64.pow(s, 1.35) + rng_signed(mut rng) * drop * 0.10 * s
+        let c = hub.add(d.scale(len * s)).add(up.scale(drop_y))
+        centers.push(c)
+        let w = width * wf[k] * (0.86 + 0.28 * rng_unit(mut rng))
+        let h = thick * tf[k] * (0.84 + 0.32 * rng_unit(mut rng))
+        let tw = t.scale(w * (0.90 + 0.20 * rng_unit(mut rng)))
+        let uh = up.scale(h * (0.88 + 0.24 * rng_unit(mut rng)))
+        verts.push(c.add(tw))
+        verts.push(c.add(uh))
+        verts.push(c.sub(tw))
+        verts.push(c.sub(uh))
+        k += 1u64
+    }
+    let band = 0u64
+    while band < 2u64 {
+        let j = 0u64
+        while j < 4u64 {
+            let jn = (j + 1u64) % 4u64
+            let a0 = verts[band * 4u64 + j]
+            let a1 = verts[band * 4u64 + jn]
+            let b0 = verts[(band + 1u64) * 4u64 + j]
+            let b1 = verts[(band + 1u64) * 4u64 + jn]
+            let c0 = centers[band]
+            let c1 = centers[band + 1u64]
+            let mid_c = c0.add(c1).scale(0.5)
+            let mid_p = a0.add(a1).add(b0).add(b1).scale(0.25)
+            let desired = mid_p.sub(mid_c)
+            m.quad(a0, b0, b1, a1, desired, uv, uv, uv, uv)
+            j += 1u64
+        }
+        band += 1u64
+    }
+    let e_r = verts[8]
+    let e_u = verts[9]
+    let e_l = verts[10]
+    let e_d = verts[11]
+    m.quad(e_r, e_u, e_l, e_d, d, uv, uv, uv, uv)
+}
+
+priv fn lean_at(lx: f64, lz: f64, height: f64, y: f64) -> geom.Vec3 {
+    let f = if height > 1.0e-9 { y / height } else { 0.0 }
+    geom.Vec3.new(lx * f, y, lz * f)
+}
+
+/// Far-LOD tree silhouette: 3 lean-offset rings (base, crown base, mid) plus
+/// apex fan and base cap, `sides = 6` → 36 tris. Outward flat normals.
+pub fn MeshBuf.lod_tree3(
+    mut m: MeshBuf,
+    y0: f64, r0: f64,
+    y1: f64, r1: f64,
+    y2: f64, r2: f64,
+    y_apex: f64,
+    sides: u64,
+    rot: f64,
+    lx: f64, lz: f64,
+    height: f64
+) -> () {
+    if sides < 3u64 { return }
+    let uv: [f32; 2] = [0.0, 0.0]
+    let c0 = lean_at(lx, lz, height, y0)
+    let c1 = lean_at(lx, lz, height, y1)
+    let c2 = lean_at(lx, lz, height, y2)
+    let apex = lean_at(lx, lz, height, y_apex)
+    let ring0 = Vec.with_capacity<geom.Vec3>(sides)
+    let ring1 = Vec.with_capacity<geom.Vec3>(sides)
+    let ring2 = Vec.with_capacity<geom.Vec3>(sides)
+    let j = 0u64
+    while j < sides {
+        let a = rot + j.to_f64() / sides.to_f64() * TAU
+        let dx = std.f64.cos(a)
+        let dz = std.f64.sin(a)
+        ring0.push(geom.Vec3.new(c0.x + dx * r0, y0, c0.z + dz * r0))
+        ring1.push(geom.Vec3.new(c1.x + dx * r1, y1, c1.z + dz * r1))
+        ring2.push(geom.Vec3.new(c2.x + dx * r2, y2, c2.z + dz * r2))
+        j += 1u64
+    }
+    let down = geom.Vec3.new(0.0, -1.0, 0.0)
+    let j2 = 0u64
+    while j2 < sides {
+        let jn = (j2 + 1u64) % sides
+        let a0 = ring0[j2]
+        let a1 = ring0[jn]
+        let b0 = ring1[j2]
+        let b1 = ring1[jn]
+        let d0 = ring2[j2]
+        let d1 = ring2[jn]
+        let mid0 = a0.add(a1).add(b0).add(b1).scale(0.25).sub(c0.add(c1).scale(0.5))
+        m.quad(a0, b0, b1, a1, mid0, uv, uv, uv, uv)
+        let mid1 = b0.add(b1).add(d0).add(d1).scale(0.25).sub(c1.add(c2).scale(0.5))
+        m.quad(b0, d0, d1, b1, mid1, uv, uv, uv, uv)
+        let mid2 = d0.add(d1).add(apex).scale(1.0 / 3.0).sub(c2.add(apex).scale(0.5))
+        m.oriented_tri(d0, apex, d1, mid2, uv, uv, uv)
+        m.oriented_tri(c0, a0, a1, down, uv, uv, uv)
+        j2 += 1u64
+    }
+}
+
+/// Far-LOD shrub mound: 2 rings plus apex fan and base cap, `sides = 6` →
+/// 24 tris. Outward flat normals.
+pub fn MeshBuf.lod_mound2(
+    mut m: MeshBuf,
+    y0: f64, r0: f64,
+    y1: f64, r1: f64,
+    y_apex: f64,
+    sides: u64,
+    rot: f64
+) -> () {
+    if sides < 3u64 { return }
+    let uv: [f32; 2] = [0.0, 0.0]
+    let ring0 = Vec.with_capacity<geom.Vec3>(sides)
+    let ring1 = Vec.with_capacity<geom.Vec3>(sides)
+    let j = 0u64
+    while j < sides {
+        let a = rot + j.to_f64() / sides.to_f64() * TAU
+        let dx = std.f64.cos(a)
+        let dz = std.f64.sin(a)
+        ring0.push(geom.Vec3.new(dx * r0, y0, dz * r0))
+        ring1.push(geom.Vec3.new(dx * r1, y1, dz * r1))
+        j += 1u64
+    }
+    let apex = geom.Vec3.new(0.0, y_apex, 0.0)
+    let base_c = geom.Vec3.new(0.0, y0, 0.0)
+    let down = geom.Vec3.new(0.0, -1.0, 0.0)
+    let j2 = 0u64
+    while j2 < sides {
+        let jn = (j2 + 1u64) % sides
+        let a0 = ring0[j2]
+        let a1 = ring0[jn]
+        let b0 = ring1[j2]
+        let b1 = ring1[jn]
+        let mid = a0.add(a1).add(b0).add(b1).scale(0.25).sub(geom.Vec3.new(0.0, (y0 + y1) * 0.5, 0.0))
+        m.quad(a0, b0, b1, a1, mid, uv, uv, uv, uv)
+        let midt = b0.add(b1).add(apex).scale(1.0 / 3.0).sub(geom.Vec3.new(0.0, (y1 + y_apex) * 0.5, 0.0))
+        m.oriented_tri(b0, apex, b1, midt, uv, uv, uv)
+        m.oriented_tri(base_c, a0, a1, down, uv, uv, uv)
+        j2 += 1u64
+    }
+}
+
+// ---------------------------------------------------------------- helpers
+
+priv fn v3(x: f64, y: f64, z: f64) -> geom.Vec3 { geom.Vec3.new(x, y, z) }
+
+priv fn bez(a: geom.Vec3, m: geom.Vec3, e: geom.Vec3, s: f64) -> geom.Vec3 {
+    let s1 = 1.0 - s
+    v3(
+        a.x * s1 * s1 + m.x * 2.0 * s1 * s + e.x * s * s,
+        a.y * s1 * s1 + m.y * 2.0 * s1 * s + e.y * s * s,
+        a.z * s1 * s1 + m.z * 2.0 * s1 * s + e.z * s * s
+    )
+}
+
+priv fn rand_offset(mut rng: Rng, radius: f64) -> geom.Vec3 {
+    let a = rng_unit(mut rng) * TAU
+    let y = rng_signed(mut rng)
+    let rr = radius * std.f64.sqrt(rng_unit(mut rng))
+    v3(std.f64.cos(a) * rr, y * radius * 0.7, std.f64.sin(a) * rr)
+}
+
+/// Vertical fraction inside the crown (`0` at crown base, `1` at the top).
+priv fn crown_t(p: TreeParams, y: f64) -> f64 {
+    let base = p.height - p.crown_h
+    if p.crown_h > 1.0e-9 { clamp01((y - base) / p.crown_h) } else { 0.5 }
+}
+
+priv fn crown_axis(p: TreeParams, y: f64) -> geom.Vec3 {
+    let t = crown_t(p, y)
+    let f = if p.height > 1.0e-9 { y / p.height } else { 0.0 }
+    v3(p.lean_x * f + p.crown_ox * t, y, p.lean_z * f + p.crown_oz * t)
+}
+
+priv fn blob_at(mut slots: Vec<MeshBuf>, center: geom.Vec3, r: f64, val: f64, mut rng: Rng) -> () {
+    let u = rng_unit(mut rng)
+    let sides = if u < 0.42 { 4u64 } else { 5u64 }
+    let rx = r * (0.86 + 0.36 * rng_unit(mut rng))
+    let ry = r * (0.66 + 0.34 * rng_unit(mut rng))
+    let rz = r * (0.86 + 0.36 * rng_unit(mut rng))
+    let yaw = rng_unit(mut rng) * TAU
+    let v = val + rng_signed(mut rng) * 0.18
+    let slot = shade_slot(v)
+    slots[slot].blob(center, rx, ry, rz, yaw, sides, mut rng)
+}
+
+priv fn ellip_at(mut slots: Vec<MeshBuf>, center: geom.Vec3, rx: f64, ry: f64, rz: f64, val: f64, mut rng: Rng) -> () {
+    let v = val + rng_signed(mut rng) * 0.12
+    let slot = shade_slot(v)
+    slots[slot].blob(center, rx, ry, rz, rng_unit(mut rng) * TAU, 5u64, mut rng)
+}
+
+// ---------------------------------------------------------------- broadleaf
+
+priv fn build_broadleaf(mut slots: Vec<MeshBuf>, p: TreeParams) -> () {
+    let r = rng_new(seed_mix(p.seed, 0x51ED270B4F1A2C3Du64))
+    let h = p.height
+    let th = p.trunk_h
+    let cr = p.crown_r
+    let ch = p.crown_h
+    let lx = p.lean_x
+    let lz = p.lean_z
+    let r_tr = p.trunk_r
+    let spec = species_spec(SPECIES_BROADLEAF)
+    let base = v3(0.0, 0.0, 0.0)
+    let top = v3(lx * th / h, th, lz * th / h)
+    // Trunk: 9 sides, 5 rings, base flare 1.6, 3 root ridges.
+    slots[0].trunk_prism(base, top, r_tr, r_tr * 0.46, spec.sides, 1.6, 3u64, mut r, 0.035)
+
+    let n_limbs = p.tiers
+    let spread = p.branch_spread
+    let form = p.variant
+    let li = 0u64
+    while li < n_limbs {
+        let tf = if n_limbs > 1u64 { li.to_f64() / (n_limbs - 1u64).to_f64() } else { 0.5 }
+        // Primary limbs attach along the trunk and the central leader so the
+        // canopy is filled from the fork to the top (no bare leader stack).
+        let attach_y = th * (0.78 + 0.22 * tf) + ch * 0.68 * tf + rng_signed(mut r) * ch * 0.025
+        let a_axis = crown_axis(p, attach_y)
+        let az = p.yaw + li.to_f64() / n_limbs.to_f64() * TAU + rng_signed(mut r) * 0.42
+        let off_len = std.f64.sqrt(p.crown_ox * p.crown_ox + p.crown_oz * p.crown_oz)
+        let bx = std.f64.cos(az)
+        let bz = std.f64.sin(az)
+        let bl = std.f64.sqrt(bx * bx + bz * bz)
+        if bl > 1.0e-9 { bx /= bl; bz /= bl }
+        let _ = off_len
+        let elev = ((0.12 + 0.95 * tf) * (0.90 + 0.20 * spread) + rng_signed(mut r) * 0.10 + (if form == 1u64 { -0.10 } else { 0.04 }))
+        let elev_c = elev
+        if elev_c < 0.06 { elev_c = 0.06 }
+        if elev_c > 1.30 { elev_c = 1.30 }
+        let len = cr * (0.60 + 0.32 * rng_unit(mut r)) * (1.0 - 0.28 * tf)
+        if form == 1u64 { len *= 1.06 }
+        len *= 1.0 + 0.08 * (1.0 - spread)
+        let sin_e = std.f64.sin(elev_c)
+        if sin_e > 0.08 {
+            let max_len = (h * 0.965 - attach_y) / sin_e
+            if len > max_len && max_len > cr * 0.15 { len = max_len }
+        }
+        let ce = std.f64.cos(elev_c)
+        let dir = v3(bx * ce, sin_e, bz * ce)
+        let end = a_axis.add(dir.scale(len))
+        let mid = a_axis.add(dir.scale(len * 0.52))
+            .add(v3(0.0, len * 0.05, 0.0))
+            .add(v3(rng_signed(mut r) * cr * 0.04, 0.0, rng_signed(mut r) * cr * 0.04))
+        let r0 = r_tr * 0.62
+        let rm = r_tr * 0.34
+        let re = r_tr * 0.13
+        slots[1].prism(a_axis, mid, r0, rm, 5u64, 1.0, mut r, 0.05)
+        slots[1].prism(mid, end, rm, re, 5u64, 1.0, mut r, 0.05)
+
+        // Limb tip foliage cluster (anchored at the limb end).
+        let tip_r = cr * (0.155 + 0.09 * rng_unit(mut r))
+        let ci = 0u64
+        while ci < 4u64 {
+            let c = end.add(rand_offset(mut r, tip_r * 0.58))
+            let tv = p.shade * 0.62 + crown_t(p, c.y) * 0.50
+            blob_at(mut slots, c, tip_r * (0.75 + 0.45 * rng_unit(mut r)), tv, mut r)
+            ci += 1u64
+        }
+        // Foliage clumps anchored along the limb length (overlapping).
+        let lmi = 0u64
+        while lmi < 4u64 {
+            let ls = 0.16 + 0.68 * lmi.to_f64() / 3.0
+            let bc = bez(a_axis, mid, end, ls).add(rand_offset(mut r, cr * 0.055))
+            let lr = cr * (0.155 + 0.08 * rng_unit(mut r))
+            blob_at(mut slots, bc, lr, p.shade * 0.62 + crown_t(p, bc.y) * 0.50 - 0.04, mut r)
+            lmi += 1u64
+        }
+
+        let n_sec = p.lobes
+        let si = 0u64
+        while si < n_sec {
+            let s = 0.46 + 0.44 * (si.to_f64() + 0.5) / n_sec.to_f64() + rng_signed(mut r) * 0.05
+            let sp = bez(a_axis, mid, end, s)
+            let sgn = if si % 2u64 == 0u64 { 1.0 } else { -1.0 }
+            let saz = az + sgn * (0.55 + 0.70 * rng_unit(mut r))
+            let sel = 0.18 + 0.62 * rng_unit(mut r) + 0.12 * tf
+            let slen = len * (0.30 + 0.24 * rng_unit(mut r)) * (0.90 + 0.25 * (1.0 - s))
+            let sdir = v3(std.f64.cos(saz) * std.f64.cos(sel), std.f64.sin(sel), std.f64.sin(saz) * std.f64.cos(sel))
+            let st = sp.add(sdir.scale(slen))
+            slots[1].prism(sp, st, rm * 0.55, re * 0.55, 4u64, 1.0, mut r, 0.05)
+
+            // Twigs off the secondary branch.
+            let n_tw = 2u64
+            let twi = 0u64
+            while twi < n_tw {
+                let taz = saz + (if twi % 2u64 == 0u64 { 1.0 } else { -1.0 }) * (0.4 + 0.8 * rng_unit(mut r))
+                let tel = 0.25 + 0.70 * rng_unit(mut r)
+                let tlen = slen * (0.34 + 0.22 * rng_unit(mut r))
+                let tdir = v3(std.f64.cos(taz) * std.f64.cos(tel), std.f64.sin(tel), std.f64.sin(taz) * std.f64.cos(tel))
+                let tt = st.add(tdir.scale(tlen))
+                slots[1].prism(st, tt, re * 0.42, re * 0.16, 3u64, 1.0, mut r, 0.05)
+                let tr = cr * (0.12 + 0.065 * rng_unit(mut r))
+                let tv = p.shade * 0.62 + crown_t(p, tt.y) * 0.50
+                blob_at(mut slots, tt.add(rand_offset(mut r, tr * 0.45)), tr * (0.82 + 0.42 * rng_unit(mut r)), tv, mut r)
+                blob_at(mut slots, tt.add(rand_offset(mut r, tr * 0.70)), tr * 0.78, tv - 0.07, mut r)
+                twi += 1u64
+            }
+            // Secondary tip cluster + three midpoint blobs along the secondary.
+            let sr = cr * (0.145 + 0.085 * rng_unit(mut r))
+            let sv = p.shade * 0.62 + crown_t(p, st.y) * 0.50
+            let tci = 0u64
+            while tci < 3u64 {
+                let c = st.add(rand_offset(mut r, sr * 0.55))
+                blob_at(mut slots, c, sr * (0.80 + 0.42 * rng_unit(mut r)), sv + rng_signed(mut r) * 0.04, mut r)
+                tci += 1u64
+            }
+            let mpi = 0u64
+            while mpi < 2u64 {
+                let mp = sp.add(st.sub(sp).scale(0.36 + 0.36 * mpi.to_f64()))
+                let mv = p.shade * 0.62 + crown_t(p, mp.y) * 0.50 - 0.08
+                blob_at(mut slots, mp.add(rand_offset(mut r, sr * 0.42)), sr * 0.86, mv, mut r)
+                mpi += 1u64
+            }
+            si += 1u64
+        }
+        li += 1u64
+    }
+
+    // Central leader branch rising through the crown with dense top clusters.
+    let l_mid = crown_axis(p, th + ch * 0.48)
+        .add(v3(rng_signed(mut r) * cr * 0.05, 0.0, rng_signed(mut r) * cr * 0.05))
+    let l_end = crown_axis(p, th + ch * 0.90)
+    slots[1].prism(top, l_mid, r_tr * 0.42, r_tr * 0.26, 4u64, 1.0, mut r, 0.05)
+    slots[1].prism(l_mid, l_end, r_tr * 0.26, r_tr * 0.10, 4u64, 1.0, mut r, 0.05)
+    let li2 = 0u64
+    while li2 < 8u64 {
+        let s = 0.20 + 0.76 * li2.to_f64() / 7.0
+        let base_c = crown_axis(p, th + ch * s)
+        let tv = p.shade * 0.62 + s * 0.50
+        let br = cr * (0.16 + 0.075 * rng_unit(mut r))
+        let bj = 0u64
+        while bj < 2u64 {
+            let c = base_c.add(rand_offset(mut r, cr * 0.13))
+            blob_at(mut slots, c, br * (0.82 + 0.32 * rng_unit(mut r)), tv, mut r)
+            bj += 1u64
+        }
+        li2 += 1u64
+    }
+    let tipv = p.shade * 0.62 + 0.52
+    blob_at(mut slots, l_end.add(rand_offset(mut r, cr * 0.10)), cr * 0.18, tipv, mut r)
+    blob_at(mut slots, l_end.add(rand_offset(mut r, cr * 0.16)), cr * 0.15, tipv, mut r)
+}
+
+// ---------------------------------------------------------------- conifer
+
+priv fn build_conifer(mut slots: Vec<MeshBuf>, p: TreeParams) -> () {
+    let r = rng_new(seed_mix(p.seed, 0x7C0F11E2A9B3D4C5u64))
+    let h = p.height
+    let cr = p.crown_r
+    let ch = p.crown_h
+    let lx = p.lean_x
+    let lz = p.lean_z
+    let r_tr = p.trunk_r
+    let spec = species_spec(SPECIES_CONIFER)
+    let base = v3(0.0, 0.0, 0.0)
+    let top = v3(lx * 0.95, h * 0.95, lz * 0.95)
+    slots[0].trunk_prism(base, top, r_tr, r_tr * 0.16, spec.sides, 1.45, 3u64, mut r, 0.035)
+    let y_base = h - ch
+    let span = ch * 0.985
+    let T = p.tiers
+    let phase = rng_unit(mut r) * TAU
+    let droop_k = if p.variant == 1u64 { 1.12 } else { 0.92 }
+    let i = 0u64
+    while i < T {
+        let t = if T > 1u64 { i.to_f64() / (T - 1u64).to_f64() } else { 0.5 }
+        let y_curve = 1.0 - std.f64.pow(1.0 - t, 1.5)
+        let yj = if i + 1u64 < T { rng_signed(mut r) * (span / T.to_f64()) * 0.34 } else { 0.0 }
+        let y_i = y_base + span * y_curve + yj
+        if y_i > h * 0.985 { y_i = h * 0.985 }
+        if y_i < 0.05 { y_i = 0.05 }
+        let ax = lx * y_i / h
+        let az = lz * y_i / h
+        let cx = ax + p.crown_ox * t + rng_signed(mut r) * cr * 0.07
+        let cz = az + p.crown_oz * t + rng_signed(mut r) * cr * 0.07
+        let r_w = cr * (1.0 - 0.86 * std.f64.pow(t, 0.88)) * (0.82 + 0.28 * rng_unit(mut r))
+        r_w *= 1.0 + 0.12 * p.crown_skew * (t - 0.45)
+        let r_w_floor = cr * 0.20
+        if r_w < r_w_floor { r_w = r_w_floor }
+        let nf = 6.0 + (1.0 - t) * 1.8 + (p.lobe_density - 0.5) * 0.9 + (rng_unit(mut r) - 0.5) * 0.8
+        let n_b = std.f64.floor(nf).to_u64()
+        if n_b < 5u64 { n_b = 5u64 }
+        if n_b > 8u64 { n_b = 8u64 }
+        let phase_i = phase + i.to_f64() * 0.63 + rng_signed(mut r) * 0.40
+        let j = 0u64
+        while j < n_b {
+            let skip = rng_unit(mut r) < 0.05 && n_b > 5u64
+            if !skip {
+                let az_j = phase_i + j.to_f64() / n_b.to_f64() * TAU + rng_signed(mut r) * 0.18
+                let len = r_w * (0.76 + 0.32 * rng_unit(mut r))
+                let drop = r_w * (0.10 + 0.28 * (1.0 - t)) * (0.75 + 0.55 * rng_unit(mut r)) * droop_k + cr * 0.05 * (1.0 - 0.4 * t)
+                if rng_unit(mut r) < 0.12 { drop *= -0.30 }
+                let width = r_w * (0.20 + 0.11 * rng_unit(mut r)) + cr * 0.02
+                let thick = r_w * (0.16 + 0.10 * rng_unit(mut r)) + cr * 0.03
+                let hub = v3(cx + std.f64.cos(az_j) * r_w * 0.06, y_i, cz + std.f64.sin(az_j) * r_w * 0.06)
+                let val = p.shade * 0.55 + 0.14 + t * 0.42 + rng_signed(mut r) * 0.20
+                let slot = shade_slot(val)
+                slots[slot].bough(hub, az_j, len, width, thick, drop, mut r)
+            }
+            j += 1u64
+        }
+        i += 1u64
+    }
+    // Narrow apex spike covering the trunk tip and blending into the top whorl.
+    let apex_c = crown_axis(p, h * 0.97)
+    let ar = cr * 0.20
+    let ry = cr * 0.34
+    let slot_a = shade_slot(0.62 + p.shade * 0.30)
+    let ay = h - ry * 0.55
+    slots[slot_a].blob(v3(apex_c.x, ay, apex_c.z), ar, ry, ar, p.yaw, 5u64, mut r)
+    let sub_c = crown_axis(p, h * 0.90).add(v3(rng_signed(mut r) * cr * 0.12, 0.0, rng_signed(mut r) * cr * 0.12))
+    slots[slot_a].blob(sub_c, cr * 0.15, cr * 0.24, cr * 0.15, p.yaw + 0.7, 5u64, mut r)
+}
+
+// ---------------------------------------------------------------- shrub
+
+priv fn build_shrub(mut slots: Vec<MeshBuf>, p: TreeParams) -> () {
+    if p.variant == 1u64 {
+        build_shrub_mound(mut slots, p)
+    } else if p.variant == 2u64 {
+        build_shrub_upright(mut slots, p)
+    } else {
+        build_shrub_twiggy(mut slots, p)
+    }
+}
+
+priv fn build_shrub_twiggy(mut slots: Vec<MeshBuf>, p: TreeParams) -> () {
+    let r = rng_new(seed_mix(p.seed, 0x5B0B5EED12345678u64))
+    let h = p.height
+    let cr = p.crown_r
+    let n_stems = p.lobes
+    let cx0 = p.crown_ox * 0.5
+    let cz0 = p.crown_oz * 0.5
+    let si = 0u64
+    while si < n_stems {
+        let az = p.yaw + si.to_f64() / n_stems.to_f64() * TAU + rng_signed(mut r) * 0.45
+        let reach = cr * (0.35 + 0.45 * rng_unit(mut r))
+        let base = v3(std.f64.cos(az) * h * 0.035, 0.0, std.f64.sin(az) * h * 0.035)
+        let end = v3(
+            cx0 + std.f64.cos(az) * reach,
+            h * (0.48 + 0.42 * rng_unit(mut r)),
+            cz0 + std.f64.sin(az) * reach
+        )
+        let mid = base.add(end).scale(0.5)
+            .add(v3(rng_signed(mut r) * h * 0.06, h * 0.06, rng_signed(mut r) * h * 0.06))
+        let r0 = h * (0.035 + 0.015 * rng_unit(mut r))
+        slots[0].prism(base, mid, r0, r0 * 0.65, 4u64, 1.0, mut r, 0.08)
+        slots[0].prism(mid, end, r0 * 0.65, r0 * 0.22, 4u64, 1.0, mut r, 0.08)
+        let er = h * (0.17 + 0.09 * rng_unit(mut r))
+        let ev = p.shade * 0.70 + 0.22 + clamp01(end.y / h) * 0.38
+        blob_at(mut slots, end.add(rand_offset(mut r, er * 0.5)), er, ev, mut r)
+        blob_at(mut slots, end.add(rand_offset(mut r, er * 0.65)), er * 0.82, ev - 0.06, mut r)
+        blob_at(mut slots, end.add(rand_offset(mut r, er * 0.55)), er * 0.74, ev - 0.02, mut r)
+        let stem_mid = bez(base, mid, end, 0.54).add(rand_offset(mut r, er * 0.4))
+        blob_at(mut slots, stem_mid, er * 0.72, ev - 0.10, mut r)
+        let n_tw = 2u64
+        let ti = 0u64
+        while ti < n_tw {
+            let s = 0.40 + 0.44 * (ti.to_f64() + 0.5) / n_tw.to_f64() + rng_signed(mut r) * 0.08
+            let sp = bez(base, mid, end, s)
+            let sgn = if ti % 2u64 == 0u64 { 1.0 } else { -1.0 }
+            let taz = az + sgn * (0.5 + 0.8 * rng_unit(mut r))
+            let tel = 0.20 + 0.60 * rng_unit(mut r)
+            let tlen = h * (0.20 + 0.16 * rng_unit(mut r))
+            let tdir = v3(std.f64.cos(taz) * std.f64.cos(tel), std.f64.sin(tel), std.f64.sin(taz) * std.f64.cos(tel))
+            let tt = sp.add(tdir.scale(tlen))
+            slots[1].prism(sp, tt, r0 * 0.35, r0 * 0.12, 3u64, 1.0, mut r, 0.08)
+            let tr = h * (0.14 + 0.06 * rng_unit(mut r))
+            let tv = p.shade * 0.70 + 0.24 + clamp01(tt.y / h) * 0.38
+            blob_at(mut slots, tt.add(rand_offset(mut r, tr * 0.40)), tr, tv, mut r)
+            blob_at(mut slots, tt.add(rand_offset(mut r, tr * 0.65)), tr * 0.80, tv - 0.07, mut r)
+            ti += 1u64
+        }
+        si += 1u64
+    }
+}
+
+priv fn build_shrub_mound(mut slots: Vec<MeshBuf>, p: TreeParams) -> () {
+    let r = rng_new(seed_mix(p.seed, 0x3A0D5EED22334455u64))
+    let h = p.height
+    let cr = p.crown_r
+    let n_tw = 4u64 + (if p.lobe_density > 0.5 { 1u64 } else { 0u64 })
+    let ti = 0u64
+    while ti < n_tw {
+        let az = p.yaw + ti.to_f64() / n_tw.to_f64() * TAU + rng_signed(mut r) * 0.5
+        let rr = cr * (0.15 + 0.35 * rng_unit(mut r))
+        let bx = std.f64.cos(az)
+        let bz = std.f64.sin(az)
+        let base = v3(bx * h * 0.04, 0.0, bz * h * 0.04)
+        let tip = v3(p.crown_ox * 0.4 + bx * rr, h * (0.24 + 0.26 * rng_unit(mut r)), p.crown_oz * 0.4 + bz * rr)
+        slots[0].prism(base, tip, h * 0.028, h * 0.012, 4u64, 1.0, mut r, 0.08)
+        let tr = h * (0.10 + 0.04 * rng_unit(mut r))
+        let tv = p.shade * 0.70 + 0.22 + clamp01(tip.y / h) * 0.38
+        blob_at(mut slots, tip, tr, tv, mut r)
+        ti += 1u64
+    }
+    let n_blobs = 32u64 + std.f64.floor(p.lobe_density * 10.0).to_u64()
+    let k = 0u64
+    while k < n_blobs {
+        let ga = k.to_f64() * 2.399963 + p.yaw
+        let rf = (k.to_f64() + 0.5) / n_blobs.to_f64()
+        let rad = cr * std.f64.sqrt(rf) * 0.95
+        let q = rad / cr
+        let dome = if q < 1.0 { std.f64.sqrt(1.0 - q * q) } else { 0.0 }
+        let max_y = h * (0.22 + 0.78 * dome)
+        let y = max_y * (0.55 + 0.45 * rng_unit(mut r))
+        let off = 0.3 + 0.5 * y / h
+        let c = v3(
+            p.crown_ox * off + std.f64.cos(ga) * rad,
+            y,
+            p.crown_oz * off + std.f64.sin(ga) * rad
+        )
+        let br = h * (0.15 + 0.09 * rng_unit(mut r)) * (1.0 - 0.20 * (y / h))
+        let val = p.shade * 0.70 + 0.20 + clamp01(y / h) * 0.40
+        blob_at(mut slots, c, br, val, mut r)
+        k += 1u64
+    }
+}
+
+priv fn build_shrub_upright(mut slots: Vec<MeshBuf>, p: TreeParams) -> () {
+    let r = rng_new(seed_mix(p.seed, 0x0B175EED55667788u64))
+    let h = p.height
+    let cr = p.crown_r
+    let n_stems = p.lobes
+    let si = 0u64
+    while si < n_stems {
+        let az = p.yaw + si.to_f64() / n_stems.to_f64() * TAU + rng_signed(mut r) * 0.35
+        let lean_out = cr * (0.16 + 0.32 * rng_unit(mut r))
+        let base = v3(std.f64.cos(az) * h * 0.03, 0.0, std.f64.sin(az) * h * 0.03)
+        let end = v3(
+            p.crown_ox * 0.6 + std.f64.cos(az) * lean_out,
+            h * (0.72 + 0.24 * rng_unit(mut r)),
+            p.crown_oz * 0.6 + std.f64.sin(az) * lean_out
+        )
+        let mid = base.add(end).scale(0.55)
+            .add(v3(std.f64.cos(az) * h * 0.04 + rng_signed(mut r) * h * 0.03, 0.0, std.f64.sin(az) * h * 0.04 + rng_signed(mut r) * h * 0.03))
+        let r0 = h * (0.030 + 0.012 * rng_unit(mut r))
+        slots[0].prism(base, mid, r0, r0 * 0.62, 4u64, 1.0, mut r, 0.08)
+        slots[0].prism(mid, end, r0 * 0.62, r0 * 0.20, 4u64, 1.0, mut r, 0.08)
+        let steps: [f64; 5] = [0.28, 0.46, 0.64, 0.82, 1.0]
+        let bi = 0u64
+        while bi < 5u64 {
+            let s = steps[bi]
+            let sp = bez(base, mid, end, s)
+            let off = rand_offset(mut r, h * 0.06)
+            let c = sp.add(v3(off.x, 0.0, off.z))
+            let rr = h * (0.10 + 0.05 * rng_unit(mut r))
+            let ry = h * (0.15 + 0.09 * rng_unit(mut r))
+            let val = p.shade * 0.70 + 0.22 + s * 0.42
+            ellip_at(mut slots, c, rr, ry, rr * (0.9 + 0.2 * rng_unit(mut r)), val, mut r)
+            bi += 1u64
+        }
+        let n_tw = 2u64 + (if p.lobe_density > 0.6 && rng_unit(mut r) < 0.5 { 1u64 } else { 0u64 })
+        let ti = 0u64
+        while ti < n_tw {
+            let s = 0.36 + 0.40 * rng_unit(mut r)
+            let sp = bez(base, mid, end, s)
+            let taz = az + (if ti % 2u64 == 0u64 { 1.0 } else { -1.0 }) * (0.4 + 0.7 * rng_unit(mut r))
+            let tel = 0.25 + 0.55 * rng_unit(mut r)
+            let tlen = h * (0.18 + 0.15 * rng_unit(mut r))
+            let tdir = v3(std.f64.cos(taz) * std.f64.cos(tel), std.f64.sin(tel), std.f64.sin(taz) * std.f64.cos(tel))
+            let tt = sp.add(tdir.scale(tlen))
+            slots[1].prism(sp, tt, r0 * 0.35, r0 * 0.12, 3u64, 1.0, mut r, 0.08)
+            let tr = h * (0.12 + 0.05 * rng_unit(mut r))
+            let tv = p.shade * 0.70 + 0.26 + clamp01(tt.y / h) * 0.40
+            blob_at(mut slots, tt.add(rand_offset(mut r, tr * 0.3)), tr, tv, mut r)
+            ti += 1u64
+        }
+        si += 1u64
+    }
+}
+
+// ---------------------------------------------------------------- columnar
+
+priv fn build_columnar(mut slots: Vec<MeshBuf>, p: TreeParams) -> () {
+    let r = rng_new(seed_mix(p.seed, 0x0C01A4B0D1234567u64))
+    let h = p.height
+    let th = p.trunk_h
+    let cr = p.crown_r
+    let ch = p.crown_h
+    let lx = p.lean_x
+    let lz = p.lean_z
+    let r_tr = p.trunk_r
+    let spec = species_spec(SPECIES_COLUMNAR)
+    let base = v3(0.0, 0.0, 0.0)
+    let top = v3(lx * th / h, th, lz * th / h)
+    slots[0].trunk_prism(base, top, r_tr, r_tr * 0.50, spec.sides, 1.5, 2u64, mut r, 0.035)
+    let n_limbs = p.tiers
+    let li = 0u64
+    while li < n_limbs {
+        let tf = if n_limbs > 1u64 { li.to_f64() / (n_limbs - 1u64).to_f64() } else { 0.5 }
+        let attach_y = th * (0.38 + 0.56 * tf) + rng_signed(mut r) * th * 0.03
+        let a_axis = v3(lx * attach_y / h, attach_y, lz * attach_y / h)
+        let az = p.yaw + li.to_f64() / n_limbs.to_f64() * TAU + rng_signed(mut r) * 0.5
+        let elev = 1.0 + 0.30 * rng_unit(mut r) + rng_signed(mut r) * 0.05
+        let len = cr * (0.30 + 0.18 * rng_unit(mut r)) * (1.0 - 0.12 * tf)
+        let dir = v3(std.f64.cos(az) * std.f64.cos(elev), std.f64.sin(elev), std.f64.sin(az) * std.f64.cos(elev))
+        let end = a_axis.add(dir.scale(len))
+        let mid = a_axis.add(dir.scale(len * 0.55)).add(v3(rng_signed(mut r) * cr * 0.06, 0.0, rng_signed(mut r) * cr * 0.06))
+        let r0 = r_tr * 0.55
+        let rm = r_tr * 0.30
+        let re = r_tr * 0.12
+        slots[1].prism(a_axis, mid, r0, rm, 4u64, 1.0, mut r, 0.05)
+        slots[1].prism(mid, end, rm, re, 4u64, 1.0, mut r, 0.05)
+        // Upright narrow clusters around the limb end.
+        let tip_r = cr * (0.30 + 0.10 * rng_unit(mut r))
+        let ci = 0u64
+        while ci < 4u64 {
+            let c = end.add(rand_offset(mut r, tip_r * 0.45))
+            let tv = p.shade * 0.62 + crown_t(p, c.y) * 0.50
+            ellip_at(mut slots, c, tip_r * 0.82, tip_r * (1.15 + 0.25 * rng_unit(mut r)), tip_r * 0.82, tv, mut r)
+            ci += 1u64
+        }
+        let n_sec = p.lobes
+        let si = 0u64
+        while si < n_sec {
+            let s = 0.42 + 0.48 * (si.to_f64() + 0.5) / n_sec.to_f64()
+            let sp = bez(a_axis, mid, end, s)
+            let sgn = if si % 2u64 == 0u64 { 1.0 } else { -1.0 }
+            let saz = az + sgn * (0.45 + 0.55 * rng_unit(mut r))
+            let sel = 0.55 + 0.45 * rng_unit(mut r)
+            let slen = len * (0.35 + 0.22 * rng_unit(mut r))
+            let sdir = v3(std.f64.cos(saz) * std.f64.cos(sel), std.f64.sin(sel), std.f64.sin(saz) * std.f64.cos(sel))
+            let st = sp.add(sdir.scale(slen))
+            slots[1].prism(sp, st, rm * 0.5, re * 0.5, 4u64, 1.0, mut r, 0.05)
+            let sr = cr * (0.38 + 0.12 * rng_unit(mut r))
+            let sv = p.shade * 0.62 + crown_t(p, st.y) * 0.50
+            let sci = 0u64
+            while sci < 4u64 {
+                let c = st.add(rand_offset(mut r, sr * 0.42))
+                ellip_at(mut slots, c, sr * 0.80, sr * (1.15 + 0.3 * rng_unit(mut r)), sr * 0.80, sv + rng_signed(mut r) * 0.04, mut r)
+                sci += 1u64
+            }
+            ellip_at(mut slots, sp.add(st.sub(sp).scale(0.55)).add(rand_offset(mut r, sr * 0.35)), sr * 0.68, sr * 1.05, sr * 0.68, sv - 0.08, mut r)
+            // Twig stub on some secondaries.
+            if rng_unit(mut r) < 0.65 {
+                let taz = saz + sgn * 0.8 + rng_signed(mut r) * 0.3
+                let tel = 0.5 + 0.4 * rng_unit(mut r)
+                let tlen = slen * (0.4 + 0.25 * rng_unit(mut r))
+                let tdir = v3(std.f64.cos(taz) * std.f64.cos(tel), std.f64.sin(tel), std.f64.sin(taz) * std.f64.cos(tel))
+                let tt = st.add(tdir.scale(tlen))
+                slots[1].prism(st, tt, re * 0.45, re * 0.18, 3u64, 1.0, mut r, 0.05)
+                let tr = cr * (0.24 + 0.10 * rng_unit(mut r))
+                ellip_at(mut slots, tt, tr * 0.80, tr * 1.25, tr * 0.80, sv + 0.03, mut r)
+            }
+            si += 1u64
+        }
+        li += 1u64
+    }
+    // Dense leader column filling the narrow crown from fletched bole to apex.
+    let l_mid = crown_axis(p, th + ch * 0.45)
+    let l_end = crown_axis(p, th + ch * 0.93)
+    slots[1].prism(top, l_mid, r_tr * 0.40, r_tr * 0.24, 4u64, 1.0, mut r, 0.05)
+    slots[1].prism(l_mid, l_end, r_tr * 0.24, r_tr * 0.09, 4u64, 1.0, mut r, 0.05)
+    let li2 = 0u64
+    while li2 < 14u64 {
+        let s = 0.0 + 0.97 * li2.to_f64() / 13.0
+        let base_c = crown_axis(p, th + ch * s)
+        let tv = p.shade * 0.62 + s * 0.50
+        let br = cr * (0.55 + 0.16 * rng_unit(mut r)) * (0.90 + 0.20 * rng_unit(mut r)) * (1.0 - 0.36 * s)
+        let bj = 0u64
+        while bj < 2u64 {
+            let c = base_c.add(rand_offset(mut r, cr * 0.08))
+            ellip_at(mut slots, c, br * 0.85, br * (1.15 + 0.22 * rng_unit(mut r)), br * 0.85, tv, mut r)
+            bj += 1u64
+        }
+        li2 += 1u64
+    }
+    let topc = crown_axis(p, h * 0.95)
+    ellip_at(mut slots, topc, cr * 0.32, cr * 0.55, cr * 0.32, p.shade * 0.62 + 0.53, mut r)
+}
+
+// ---------------------------------------------------------------- far lod
+
+priv fn build_far(mut slots: Vec<MeshBuf>, p: TreeParams) -> () {
+    let slot = shade_slot(0.20 + p.shade * 0.62)
+    if p.species == SPECIES_SHRUB {
+        slots[slot].lod_mound2(0.0, p.crown_r * 0.95, p.height * 0.5, p.crown_r * 0.62, p.height, 6u64, p.yaw)
+        return
+    }
+    if p.species == SPECIES_CONIFER {
+        let y0 = p.height * 0.07
+        let y1 = p.height - p.crown_h * 0.95
+        let y2 = p.height - p.crown_h * 0.32
+        slots[slot].lod_tree3(
+            y0, p.crown_r * 0.16,
+            y1, p.crown_r * 0.95,
+            y2, p.crown_r * 0.46,
+            p.height, 6u64, p.yaw,
+            p.lean_x, p.lean_z, p.height
+        )
+        return
+    }
+    if p.species == SPECIES_COLUMNAR {
+        let y0 = p.trunk_h * 0.55
+        let y1 = p.trunk_h + p.crown_h * 0.04
+        let y2 = p.trunk_h + p.crown_h * 0.58
+        slots[slot].lod_tree3(
+            y0, p.crown_r * 0.28,
+            y1, p.crown_r * 0.95,
+            y2, p.crown_r * 0.66,
+            p.height, 6u64, p.yaw,
+            p.lean_x, p.lean_z, p.height
+        )
+        return
+    }
+    let y0 = p.trunk_h * 0.55
+    let y1 = p.trunk_h + p.crown_h * 0.02
+    let y2 = p.trunk_h + p.crown_h * 0.56
+    slots[slot].lod_tree3(
+        y0, p.crown_r * 0.26,
+        y1, p.crown_r * 0.95,
+        y2, p.crown_r * 0.66,
+        p.height, 6u64, p.yaw,
+        p.lean_x, p.lean_z, p.height
+    )
+}
+
+// ---------------------------------------------------------------- tree parts
+
+/// Built tree mesh in local space (base at origin, +y up, metres): 8 tint
+/// slots (see `slot_tint`), plus the parameters it was generated from.
+pub struct TreeParts {
+    pub slots: Vec<MeshBuf>
+    pub species: u64
+    pub seed: u64
+    pub lod: u64
+    pub params: TreeParams
+}
+
+/// Builds a tree/shrub from `(species, seed, lod)` in local space. `lod ==
+/// LOD_FAR` returns one 24–36-tri slot silhouette; any other value returns
+/// the detailed near mesh spread across the 8 tint slots.
+pub fn build_tree(species: u64, seed: u64, lod: u64) -> TreeParts {
+    let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
+    let p = tree_params(sp, seed)
+    let slots = Vec.with_capacity<MeshBuf>(SLOT_COUNT)
+    let i = 0u64
+    while i < SLOT_COUNT {
+        slots.push(mesh_new())
+        i += 1u64
+    }
+    if lod == LOD_FAR {
+        build_far(mut slots, p)
+    } else if sp == SPECIES_CONIFER {
+        build_conifer(mut slots, p)
+    } else if sp == SPECIES_SHRUB {
+        build_shrub(mut slots, p)
+    } else if sp == SPECIES_COLUMNAR {
+        build_columnar(mut slots, p)
+    } else {
+        build_broadleaf(mut slots, p)
+    }
+    TreeParts { slots: slots, species: sp, seed: seed, lod: lod, params: p }
+}
+
+/// Empty parts with 8 empty slot buffers and default broadleaf params.
+pub fn tree_parts_empty() -> TreeParts {
+    let slots = Vec.with_capacity<MeshBuf>(SLOT_COUNT)
+    let i = 0u64
+    while i < SLOT_COUNT {
+        slots.push(mesh_new())
+        i += 1u64
+    }
+    TreeParts {
+        slots: slots, species: SPECIES_BROADLEAF, seed: 0u64, lod: LOD_NEAR,
+        params: tree_params(SPECIES_BROADLEAF, 0u64)
+    }
+}
+
+/// Total triangles across all slots.
+pub fn tree_parts_tris(tp: TreeParts) -> u64 {
+    let n = 0u64
+    let i = 0u64
+    while i < tp.slots.len() {
+        n += mesh_tris(tp.slots[i])
+        i += 1u64
+    }
+    n
+}
+
+/// Total vertices across all slots.
+pub fn tree_parts_verts(tp: TreeParts) -> u64 {
+    let n = 0u64
+    let i = 0u64
+    while i < tp.slots.len() {
+        n += mesh_verts(tp.slots[i])
+        i += 1u64
+    }
+    n
+}
+
+/// Triangles in one tint slot (`0..SLOT_COUNT`); out of range → 0.
+pub fn tree_parts_slot_tris(tp: TreeParts, slot: u64) -> u64 {
+    if slot >= tp.slots.len() { return 0u64 }
+    mesh_tris(tp.slots[slot])
+}
+
+/// Hull of all non-empty slot bounds; all slots empty → zero bounds.
+pub fn tree_parts_bounds(tp: TreeParts) -> Bounds {
+    let b = Bounds.empty()
+    let any = false
+    let i = 0u64
+    while i < tp.slots.len() {
+        if mesh_verts(tp.slots[i]) > 0u64 {
+            let sb = mesh_bounds(tp.slots[i])
+            if !any {
+                b = sb
+                any = true
+            } else {
+                b = b.union(sb)
+            }
+        }
+        i += 1u64
+    }
+    b
+}
+
+// ---------------------------------------------------------------- batch
+
+/// Merged multi-instance vegetation batch: one accumulated mesh per tint
+/// slot (single draw per non-empty slot, ≤ 8 draws) plus instance counts and
+/// near/far triangle totals.
+pub struct TreeBatch {
+    pub slots: Vec<MeshBuf>
+    pub count: u64
+    pub near_count: u64
+    pub far_count: u64
+    pub near_tris: u64
+    pub far_tris: u64
+}
+
+/// Empty batch with 8 empty slot buffers.
+pub fn tree_batch_new() -> TreeBatch {
+    let slots = Vec.with_capacity<MeshBuf>(SLOT_COUNT)
+    let i = 0u64
+    while i < SLOT_COUNT {
+        slots.push(mesh_new())
+        i += 1u64
+    }
+    TreeBatch {
+        slots: slots, count: 0u64, near_count: 0u64, far_count: 0u64,
+        near_tris: 0u64, far_tris: 0u64
+    }
+}
+
+/// Builds one instance and merges it into the batch slots at ground position
+/// `(x, z)` with uniform `scale`. The instance receives a seeded yaw from
+/// `hash_unit(seed, 0x59A7, 1)` plus `build_tree`'s own seeded crown yaw.
+pub fn tree_batch_add(
+    mut b: TreeBatch,
+    species: u64, seed: u64, lod: u64,
+    x: f64, z: f64, scale: f64
+) -> () {
+    let tp = build_tree(species, seed, lod)
+    let yaw = hash_unit(seed, 0x59A7u64, 1u64) * TAU
+    let c = std.f64.cos(yaw)
+    let s = std.f64.sin(yaw)
+    let tris = tree_parts_tris(tp)
+    let i = 0u64
+    while i < SLOT_COUNT {
+        b.slots[i].append_xf(tp.slots[i], c, s, x, 0.0, z, scale)
+        i += 1u64
+    }
+    if lod == LOD_FAR {
+        b.far_tris += tris
+        b.far_count += 1u64
+    } else {
+        b.near_tris += tris
+        b.near_count += 1u64
+    }
+    b.count += 1u64
+}
+
+/// Total triangles in a batch across all slots.
+pub fn tree_batch_tris(b: TreeBatch) -> u64 {
+    let n = 0u64
+    let i = 0u64
+    while i < b.slots.len() {
+        n += mesh_tris(b.slots[i])
+        i += 1u64
+    }
+    n
+}
+
+/// Total vertices in a batch across all slots.
+pub fn tree_batch_verts(b: TreeBatch) -> u64 {
+    let n = 0u64
+    let i = 0u64
+    while i < b.slots.len() {
+        n += mesh_verts(b.slots[i])
+        i += 1u64
+    }
+    n
+}
+
+/// Triangles merged into one tint slot; out of range → 0.
+pub fn tree_batch_slot_tris(b: TreeBatch, slot: u64) -> u64 {
+    if slot >= b.slots.len() { return 0u64 }
+    mesh_tris(b.slots[slot])
+}
+
+/// Hull of all non-empty batch slot bounds.
+pub fn tree_batch_bounds(b: TreeBatch) -> Bounds {
+    let out = Bounds.empty()
+    let any = false
+    let i = 0u64
+    while i < b.slots.len() {
+        if mesh_verts(b.slots[i]) > 0u64 {
+            let sb = mesh_bounds(b.slots[i])
+            if !any {
+                out = sb
+                any = true
+            } else {
+                out = out.union(sb)
+            }
+        }
+        i += 1u64
+    }
+    out
+}
+
+// ---------------------------------------------------------------- lod
+
+/// Chooses a level of detail from a distance and two thresholds: `Some(Near)`
+/// when `dist <= full_dist`, else `Some(Far)` when `dist <= far_dist`, else
+/// `None` (cull); NaN distance → `None`.
+pub fn lod_for_distance(dist: f64, full_dist: f64, far_dist: f64) -> Option<u64> {
+    if dist != dist { return .None }
+    if dist <= full_dist { .Some(LOD_NEAR) }
+    else if dist <= far_dist { .Some(LOD_FAR) }
+    else { .None }
+}
