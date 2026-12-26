@@ -380,7 +380,7 @@ test "variation: 24-seed stats per species match fixture and design ranges" {
                 assert hmin >= 0.62 && hmax <= 2.2
             } else if sp == SPECIES_COLUMNAR {
                 assert saps > 0u64
-                assert v0 > 0u64
+                assert v0 > 0u64 && v1 > 0u64 && v2 > 0u64
             } else {
                 assert saps > 0u64
                 assert v0 > 0u64 && v1 > 0u64
@@ -485,16 +485,16 @@ test "budgets: near triangle ranges per species and far LOD 24-60" {
             let near = tree_parts_tris(build_tree(sp, seed, LOD_NEAR))
             let far = tree_parts_tris(build_tree(sp, seed, LOD_FAR))
             if sp == SPECIES_BROADLEAF {
-                assert near >= 1200u64 && near <= 2800u64
+                assert near >= 1800u64 && near <= 3600u64
                 assert far == 36u64
             } else if sp == SPECIES_CONIFER {
-                assert near >= 900u64 && near <= 2000u64
+                assert near >= 1400u64 && near <= 2800u64
                 assert far == 36u64
             } else if sp == SPECIES_SHRUB {
-                assert near >= 250u64 && near <= 700u64
+                assert near >= 350u64 && near <= 800u64
                 assert far == 24u64
             } else {
-                assert near >= 900u64 && near <= 1900u64
+                assert near >= 1400u64 && near <= 2800u64
                 assert far == 36u64
             }
             assert far >= 24u64 && far <= 60u64
@@ -502,6 +502,59 @@ test "budgets: near triangle ranges per species and far LOD 24-60" {
         }
         sp += 1u64
     }
+}
+
+test "anchor stats: no stray foliage clusters; every cluster near a branch point" {
+    assert ANCHOR_TOL_FRAC > 0.2 && ANCHOR_TOL_FRAC < 0.6
+    let sp = 0u64
+    while sp < 4u64 {
+        let i = 0u64
+        while i < 12u64 {
+            let seed = 2000u64 + i * 61u64 + sp * 17u64
+            let st = tree_anchor_stats(sp, seed)
+            let p = tree_params(sp, seed)
+            assert st.clusters >= 20u64
+            assert st.branch_points >= 20u64
+            assert st.stray == 0u64
+            assert finite(st.max_dist)
+            assert st.max_dist > 0.0
+            assert st.max_dist <= ANCHOR_TOL_FRAC * p.crown_r
+            i += 1u64
+        }
+        sp += 1u64
+    }
+    // Unknown species falls back to broadleaf stats.
+    let u = tree_anchor_stats(99u64, 123u64)
+    let b = tree_anchor_stats(SPECIES_BROADLEAF, 123u64)
+    assert u.clusters == b.clusters && u.stray == b.stray
+}
+
+test "columnar sub-profiles: 3 variants with distinct tier structure in the 24-seed window" {
+    let v0n = 0u64
+    let v1n = 0u64
+    let v2n = 0u64
+    let i = 0u64
+    while i < 24u64 {
+        let seed = 1000u64 + i * 37u64 + SPECIES_COLUMNAR * 11u64
+        let p = tree_params(SPECIES_COLUMNAR, seed)
+        if p.variant == 0u64 {
+            v0n += 1u64
+            assert p.tiers >= 6u64 && p.tiers <= 7u64
+        } else if p.variant == 1u64 {
+            v1n += 1u64
+            assert p.tiers >= 8u64 && p.tiers <= 9u64
+        } else {
+            v2n += 1u64
+            assert p.tiers >= 6u64 && p.tiers <= 7u64
+        }
+        assert p.lobes >= 2u64 && p.lobes <= 3u64
+        i += 1u64
+    }
+    assert v0n > 0u64 && v1n > 0u64 && v2n > 0u64
+    // Same seed under each variant id builds different meshes.
+    let a = build_tree(SPECIES_COLUMNAR, 404u64, LOD_NEAR)
+    let b = build_tree(SPECIES_COLUMNAR, 517u64, LOD_NEAR)
+    assert a.params.variant != b.params.variant || tree_parts_tris(a) != tree_parts_tris(b)
 }
 
 test "far LOD: single shade slot selected by instance shade bias" {
@@ -618,21 +671,22 @@ test "fixtures: measured geometry cases, species stats and 120-tree batch" {
             si += 1u64
         }
 
-        // 120-tree mixed batch (72 near: 24 broadleaf + 24 conifer + 24 shrub; 48 far).
+        // 120-tree mixed batch (72 near: 18 each broadleaf/conifer/shrub/columnar; 48 far).
         let b = tree_batch_new()
         let k = 0u64
-        while k < 24u64 {
+        while k < 18u64 {
             let seed = 5000u64 + k * 131u64
-            let x = -80.0 + k.to_f64() * 6.7
+            let x = -80.0 + k.to_f64() * 8.7
             let z = 20.0 + (k % 5u64).to_f64() * 9.0
             tree_batch_add(mut b, SPECIES_BROADLEAF, seed, LOD_NEAR, x, z, 1.0)
             tree_batch_add(mut b, SPECIES_CONIFER, seed + 17u64, LOD_NEAR, x, z + 30.0, 1.0)
             tree_batch_add(mut b, SPECIES_SHRUB, seed + 33u64, LOD_NEAR, x, z + 60.0, 1.0)
+            tree_batch_add(mut b, SPECIES_COLUMNAR, seed + 47u64, LOD_NEAR, x + 4.0, z + 90.0, 1.0)
             k += 1u64
         }
         let f = 0u64
         while f < 48u64 {
-            let seq = f % 3u64
+            let seq = f % 4u64
             tree_batch_add(mut b, seq, 9000u64 + f * 53u64, LOD_FAR, -120.0 + f.to_f64() * 5.0, -40.0 - f.to_f64() * 2.0, 1.0)
             f += 1u64
         }
@@ -659,7 +713,7 @@ test "fixtures: measured geometry cases, species stats and 120-tree batch" {
         assert slot_sum == tris
         assert used <= 8u64
         assert b.slots.len() == 8u64
-        assert tris <= 150000u64
+        assert tris <= 200000u64
         assert b.near_tris + b.far_tris == tris
         let bb = tree_batch_bounds(b)
         let fb = batch.field("bounds")?
