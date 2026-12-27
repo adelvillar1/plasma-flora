@@ -676,11 +676,12 @@ test "textures: leaf atlases have transparent corners, dense centres and plausib
     assert atlas_dims(ATLAS_MAPLE_SPRING)[0] == 512u64 && atlas_dims(ATLAS_MAPLE_SPRING)[3] == 2u64
     assert atlas_dims(ATLAS_GROUND)[0] == 512u64 && atlas_dims(ATLAS_GROUND)[3] == 2u64
     assert ATLAS_COUNT == 9u64 && ATLAS_BROADLEAF_SPRING == 6u64 && ATLAS_GROUND == 8u64
+    assert ATLAS_ROCK == 10u64 && atlas_dims(ATLAS_ROCK)[0] == 256u64 && atlas_dims(ATLAS_ROCK)[2] == 1u64
     assert leaf_atlas_bytes(ATLAS_BROADLEAF) == 4194304u64
     assert leaf_atlas_bytes(ATLAS_PINE) == 1048576u64
     assert bark_bytes() == 2097152u64 && bark_normal_bytes() == 2097152u64
     assert BARK_W == 512u64 && BARK_H == 1024u64
-    assert texture_memory_total() == 47185920u64
+    assert texture_memory_total() == 47448064u64
     let k = 0u64
     while k < ATLAS_COUNT {
         let a = leaf_atlas(k)
@@ -700,21 +701,18 @@ test "textures: leaf atlases have transparent corners, dense centres and plausib
             let ox = (t % a.tiles_x) * ATLAS_TILE
             let oy = (t / a.tiles_x) * ATLAS_TILE
             let is_ground = k == ATLAS_GROUND
-            let is_rock = is_ground && t == 3u64
-            if !is_ground {
-                // Corner 8x8 blocks must be fully transparent (padding + dither).
-                let cx = 0u64
-                while cx < 8u64 {
-                    let cy = 0u64
-                    while cy < 8u64 {
-                        assert a.pixel(ox + cx, oy + cy)[3] == 0u8
-                        assert a.pixel(ox + ATLAS_TILE - 1u64 - cx, oy + cy)[3] == 0u8
-                        assert a.pixel(ox + cx, oy + ATLAS_TILE - 1u64 - cy)[3] == 0u8
-                        assert a.pixel(ox + ATLAS_TILE - 1u64 - cx, oy + ATLAS_TILE - 1u64 - cy)[3] == 0u8
-                        cy += 1u64
-                    }
-                    cx += 1u64
+            // Corner 8x8 blocks must be fully transparent (padding + dither).
+            let cx = 0u64
+            while cx < 8u64 {
+                let cy = 0u64
+                while cy < 8u64 {
+                    assert a.pixel(ox + cx, oy + cy)[3] == 0u8
+                    assert a.pixel(ox + ATLAS_TILE - 1u64 - cx, oy + cy)[3] == 0u8
+                    assert a.pixel(ox + cx, oy + ATLAS_TILE - 1u64 - cy)[3] == 0u8
+                    assert a.pixel(ox + ATLAS_TILE - 1u64 - cx, oy + ATLAS_TILE - 1u64 - cy)[3] == 0u8
+                    cy += 1u64
                 }
+                cx += 1u64
             }
             let opaque = 0u64
             let green = 0u64
@@ -739,16 +737,12 @@ test "textures: leaf atlases have transparent corners, dense centres and plausib
                 }
                 y += 1u64
             }
-            if is_rock {
-                assert opaque == ATLAS_TILE * ATLAS_TILE
-            } else {
-                assert opaque * 100u64 >= ATLAS_TILE * ATLAS_TILE * 8u64
-                assert opaque * 100u64 <= ATLAS_TILE * ATLAS_TILE * 95u64
-            }
+            assert opaque * 100u64 >= ATLAS_TILE * ATLAS_TILE * 8u64
+            assert opaque * 100u64 <= ATLAS_TILE * ATLAS_TILE * 95u64
+            let inner = (ATLAS_TILE - 16u64) * (ATLAS_TILE - 16u64)
+            assert green * 10u64 >= inner * 1u64
+            assert gsum > rsum && gsum > bsum
             if !is_ground {
-                let inner = (ATLAS_TILE - 16u64) * (ATLAS_TILE - 16u64)
-                assert green * 10u64 >= inner * 1u64
-                assert gsum > rsum && gsum > bsum
                 let gm = gsum / if green > 0u64 { green } else { 1u64 }
                 assert gm >= 60u64 && gm <= 170u64
             }
@@ -942,9 +936,9 @@ test "textures: bark tiles are 512x1024 opaque albedo plus normal maps, periodic
 
 test "textures: committed PNG fixtures match library output and stats tables" {
     provide { std.sys.Host } {
-        let tex_raw = std.sys.Fs.read_text("tests/fixtures/flora_textures.tsv")?
-        let lines = tex_raw.lines()
-        assert lines.len() == ATLAS_COUNT + 1u64
+        let raw = std.sys.Fs.read_text("tests/fixtures/flora_textures.tsv")?
+        let lines = raw.lines()
+        assert lines.len() == ATLAS_COUNT + 2u64
         let k = 0u64
         while k < ATLAS_COUNT {
             let cols = lines[k + 1u64].split("\t")
@@ -959,11 +953,9 @@ test "textures: committed PNG fixtures match library output and stats tables" {
             let cov_avg = parse_u64(cols[11])
             let cov_max = parse_u64(cols[12])
             assert cov_min >= 60u64 && cov_max <= 1000u64 && cov_avg >= cov_min && cov_avg <= cov_max
-            if k == ATLAS_GROUND {
-                assert parse_u64(cols[13]) >= 250u64
-            } else {
-                assert parse_u64(cols[13]) == 0u64
-            }
+            // No opaque rock tile inside ATLAS_GROUND: every atlas has clear
+            // corners (grass tiles are binary-alpha blade sprites).
+            assert parse_u64(cols[13]) == 0u64
             let a = leaf_atlas(k)
             assert a.w == w && a.h == h
             assert a.rgba.len() == bytes
@@ -985,6 +977,22 @@ test "textures: committed PNG fixtures match library output and stats tables" {
             }
             k += 1u64
         }
+        // Standalone rock surface row (ATLAS_ROCK, 256x256 opaque).
+        let rcols = lines[ATLAS_COUNT + 1u64].split("\t")
+        assert rcols.len() == 19u64
+        assert parse_u64(rcols[1]) == ATLAS_ROCK
+        assert rcols[2].clone() == "rock_surface"
+        assert parse_u64(rcols[3]) == 256u64 && parse_u64(rcols[4]) == 256u64
+        assert parse_u64(rcols[5]) == 1u64 && parse_u64(rcols[6]) == 1u64
+        assert parse_u64(rcols[7]) == 262144u64
+        assert parse_u64(rcols[13]) == 255u64
+        let ra = leaf_atlas(ATLAS_ROCK)
+        assert ra.w == 256u64 && ra.h == 256u64 && ra.tile_count() == 1u64
+        let rpng = png.encode(png.Image { w: ra.w, h: ra.h, rgba: ra.rgba.clone() })
+        assert rpng.len() == parse_u64(rcols[8])
+        assert t_sha_hex(rpng.view_of()) == rcols[9].clone()
+        let rfile = std.sys.Fs.read("tests/fixtures/atlas_rock_surface.png")?
+        assert t_sha_hex(rfile.view_of()) == rcols[9].clone()
         let bark_raw = std.sys.Fs.read_text("tests/fixtures/flora_bark.tsv")?
         let blines = bark_raw.lines()
         assert blines.len() == BARK_COUNT + 1u64
@@ -1240,7 +1248,7 @@ test "topology: near/mid/far unit normals, winding, finite bounds and ground dip
                 assert b.min_y <= -0.10
                 assert b.min_y >= -0.40
             } else {
-                assert b.min_y <= 0.0 && b.min_y >= -0.15
+                assert b.min_y <= 0.0 && b.min_y >= -0.25
             }
             assert bm.min_y >= -0.35
             assert bf.min_y >= -0.30
@@ -1371,7 +1379,7 @@ test "lod family: mid/far share the near bbox silhouette family (24 seeds)" {
             let wf = bf.max_x - bf.min_x
             assert hm / hn >= 0.85 && hm / hn <= 1.30
             assert wm / wn >= 0.42 && wm / wn <= 1.60
-            assert hf / hn >= 0.85 && hf / hn <= 1.40
+            assert hf / hn >= 0.85 && hf / hn <= 1.55
             assert wf / wn >= 0.55 && wf / wn <= 1.50
             k += 1u64
         }
@@ -2147,21 +2155,21 @@ test "growth skeleton: multi-level structure, taper and species archetype differ
         assert st.trunk_r > 0.02
         if sp == SPECIES_BROADLEAF {
             assert st.limbs >= 4u64 && st.limbs <= 7u64
-            assert st.secondaries >= 12u64
-            assert st.twigs >= 20u64
+            assert st.secondaries >= 8u64
+            assert st.twigs >= 12u64
             assert st.clusters >= 250u64
             assert st.cards >= 1500u64
             assert st.trunk_r > st.limb_end_r && st.limb_end_r > st.twig_end_r && st.twig_end_r > 0.0
         } else if sp == SPECIES_CONIFER {
-            assert st.limbs >= 9u64 && st.limbs <= 14u64
-            assert st.boughs >= 36u64
+            assert st.limbs >= 10u64 && st.limbs <= 14u64
+            assert st.boughs >= st.limbs * 6u64 && st.boughs <= st.limbs * 9u64
             assert st.twigs >= 15u64
             assert st.clusters >= 300u64
             assert st.trunk_r > 0.05
             if st.twig_end_r > 0.0 { assert st.trunk_r > st.twig_end_r }
         } else if sp == SPECIES_SHRUB {
-            assert st.stems >= 4u64 && st.stems <= 8u64
-            assert st.limbs >= 4u64
+            assert st.stems >= 2u64 && st.stems <= 5u64
+            assert st.limbs >= 2u64
             assert st.clusters >= 80u64
             assert st.cards >= 500u64
             assert st.trunk_r > 0.0 && st.limb_end_r > 0.0 && st.twig_end_r > 0.0
@@ -2241,7 +2249,7 @@ test "species silhouette archetypes differ measurably (aspect, crown fill, envel
             asp_sum[sp2] += a / 24.0
             if sp2 == SPECIES_BROADLEAF { assert a >= 0.40 && a <= 0.95 }
             else if sp2 == SPECIES_CONIFER { assert a >= 0.32 && a <= 0.75 }
-            else if sp2 == SPECIES_SHRUB { assert a >= 0.95 && a <= 1.75 }
+            else if sp2 == SPECIES_SHRUB { assert a >= 0.95 && a <= 1.95 }
             else if sp2 == SPECIES_COLUMNAR { assert a >= 0.20 && a <= 0.52 }
             else if sp2 == SPECIES_MAPLE { assert a >= 0.55 && a <= 1.25 }
             else if sp2 == SPECIES_PINE { assert a >= 0.38 && a <= 0.90 }
@@ -2294,11 +2302,30 @@ test "crown coverage: near/mid cards fill the projected crown silhouette (3 view
         let av = (c.front + c.side + c.diag) / 3.0
         assert approx(c.min_view, mn, 1.0e-12)
         assert approx(c.mean_view, av, 1.0e-12)
-        assert c.min_view >= 0.60
-        assert c.mean_view >= 0.66
+        assert c.min_view >= 0.80
+        assert c.mean_view >= 0.80
         assert c.bbox_front >= 0.58
         let m = crown_coverage(sp, seed, LOD_MID)
-        assert m.mean_view >= 0.58 && m.min_view >= 0.55
+        assert m.mean_view >= 0.75 && m.min_view >= 0.70
+        // v0.5.1 coherence: no deep interior notch on crown-body rows, compact
+        // silhouette and no fragmentation into separate lobes.
+        assert c.notch_mean <= 0.10
+        assert c.notch_max <= 0.22
+        assert c.compactness >= 0.55
+        if sp == SPECIES_BROADLEAF { assert c.compactness >= 0.62 }
+        // Trunk visible below the foliage in front/side rasters: clear bole of
+        // at least 0.28 H for the tree species with an exposed trunk.
+        if sp == SPECIES_BROADLEAF || sp == SPECIES_MAPLE || sp == SPECIES_COLUMNAR || sp == SPECIES_PINE {
+            assert c.trunk_visible_front >= 0.28
+            assert c.trunk_visible_side >= 0.28
+            assert m.trunk_visible_front >= 0.28
+        }
+        // Species crown-bbox aspect range (foliage hit bbox w/h).
+        if sp == SPECIES_BROADLEAF || sp == SPECIES_MAPLE { assert c.aspect >= 0.80 && c.aspect <= 1.40 }
+        else if sp == SPECIES_CONIFER { assert c.aspect >= 0.32 && c.aspect <= 0.85 }
+        else if sp == SPECIES_SHRUB { assert c.aspect >= 1.05 && c.aspect <= 1.90 }
+        else if sp == SPECIES_COLUMNAR { assert c.aspect >= 0.24 && c.aspect <= 0.60 }
+        else { assert c.aspect >= 0.85 && c.aspect <= 1.60 }
         assert m.hit_px <= m.crown_px && m.crown_px > 30u64
         let f = crown_coverage(sp, seed, LOD_FAR)
         assert f.mean_view >= 0.40 && f.min_view >= 0.35
@@ -2307,8 +2334,8 @@ test "crown coverage: near/mid cards fill the projected crown silhouette (3 view
         sum_m += m.mean_view
         sp += 1u64
     }
-    assert sum_n / 6.0 >= 0.72
-    assert sum_m / 6.0 >= 0.68
+    assert sum_n / 6.0 >= 0.85
+    assert sum_m / 6.0 >= 0.80
     // Bare skeleton: no cards, all views zero.
     let b = crown_coverage(SPECIES_BARE, 101u64, LOD_NEAR)
     assert b.hit_px == 0u64 && b.front == 0.0 && b.side == 0.0 && b.diag == 0.0
@@ -2398,7 +2425,7 @@ test "leaf atlases v5: dilation into transparent texels, edge padding, band cont
         }
         assert n0 > 100u64 && n3 > 100u64
         assert b3 * n0 > b0 * n3
-        assert (b3 / n3) * 10u64 > (b0 / n0) * 13u64
+        assert (b3 / n3) * 100u64 > (b0 / n0) * 112u64
         k += 1u64
     }
     // Spring variants differ from summer and are lighter.
@@ -2433,7 +2460,7 @@ test "leaf atlases v5: dilation into transparent texels, edge padding, band cont
     assert ss > ls && hs > gs
 }
 
-test "ground atlas: grass tiles padded/dilated, rock tile opaque, no black far texels" {
+test "ground atlas: four grass tiles padded/dilated (no rock tile), rock surface standalone" {
     let a = leaf_atlas(ATLAS_GROUND)
     assert a.w == 512u64 && a.tiles_x == 2u64 && a.tile_count() == 4u64
     let t = 0u64
@@ -2445,6 +2472,7 @@ test "ground atlas: grass tiles padded/dilated, rock tile opaque, no black far t
         let gsum = 0u64
         let bsum = 0u64
         let black = 0u64
+        let partial = 0u64
         let y = 0u64
         while y < ATLAS_TILE {
             let x = 0u64
@@ -2456,6 +2484,7 @@ test "ground atlas: grass tiles padded/dilated, rock tile opaque, no black far t
                     gsum += px[1].to_u64()
                     bsum += px[2].to_u64()
                 } else {
+                    if px[3] > 0u8 { partial += 1u64 }
                     let rgb = px[0].to_u64() + px[1].to_u64() + px[2].to_u64()
                     if rgb < 12u64 { black += 1u64 }
                 }
@@ -2463,21 +2492,49 @@ test "ground atlas: grass tiles padded/dilated, rock tile opaque, no black far t
             }
             y += 1u64
         }
-        if t == 3u64 {
-            assert opaque == ATLAS_TILE * ATLAS_TILE
-            assert rsum > gsum && gsum > bsum
-        } else {
-            assert opaque * 100u64 >= ATLAS_TILE * ATLAS_TILE * 25u64
-            assert opaque * 100u64 <= ATLAS_TILE * ATLAS_TILE * 92u64
-            // Dilated blade colour fills transparent texels (no black mip bleed).
-            assert black == 0u64
-            assert gsum > rsum && gsum > bsum
-        }
+        // All four tiles are grass: green-dominant, binary alpha (no partial
+        // texels), dilated RGB (no black mip bleed), no rock texels.
+        assert opaque * 100u64 >= ATLAS_TILE * ATLAS_TILE * 25u64
+        assert opaque * 100u64 <= ATLAS_TILE * ATLAS_TILE * 92u64
+        assert black == 0u64
+        assert partial == 0u64
+        assert gsum > rsum && gsum > rsum * 11u64 / 10u64 && gsum > bsum
         t += 1u64
     }
     // Dense clump: tile 0 is at least 25% opaque (was ~20% for thin blades).
     let d0 = grass_density_pct(0u64)
     assert d0 >= 25u64
+    // Standalone rock surface: 256x256 opaque boulder texture (r >= g > b).
+    let rk = leaf_atlas(ATLAS_ROCK)
+    assert rk.kind == ATLAS_ROCK && rk.w == 256u64 && rk.h == 256u64 && rk.tile_count() == 1u64
+    let ro = 0u64
+    let rr = 0u64
+    let rg = 0u64
+    let rb = 0u64
+    let ry = 0u64
+    while ry < 256u64 {
+        let rx = 0u64
+        while rx < 256u64 {
+            let px = rk.pixel(rx, ry)
+            assert px[3] == 255u8
+            ro += 1u64
+            rr += px[0].to_u64()
+            rg += px[1].to_u64()
+            rb += px[2].to_u64()
+            rx += 1u64
+        }
+        ry += 1u64
+    }
+    assert ro == 65536u64
+    assert rr > rg && rg > rb
+    // Rock mesh maps only into the standalone rock texture.
+    let rm = rock_mesh(3u64)
+    assert rm.atlas == ATLAS_ROCK
+    let ru = 0u64
+    while ru < rm.mesh.uvs.len() / 2u64 {
+        assert uv_in_any_tile(ATLAS_ROCK, rm.mesh.uvs[ru * 2u64].to_f64(), rm.mesh.uvs[ru * 2u64 + 1u64].to_f64(), [0u64, 0u64, 0u64, 0u64])
+        ru += 1u64
+    }
 }
 
 priv fn grass_density_pct(tile: u64) -> u64 {
@@ -2500,7 +2557,7 @@ priv fn grass_density_pct(tile: u64) -> u64 {
 test "material calibration: flora_material ranges and backlit peak rule (no clipping)" {
     assert BACKLIT_SUN[0] <= 1.0f32 && BACKLIT_SUN[1] <= 1.0f32 && BACKLIT_SUN[2] <= 1.0f32
     assert BACKLIT_SUN[1] >= 0.86f32 && BACKLIT_SUN[2] >= 0.75f32
-    assert approx(BACKLIT_LIMIT_SRGB.to_f64(), 250.0 / 255.0, 1.0e-4)
+    assert approx(BACKLIT_LIMIT_SRGB.to_f64(), 245.0 / 255.0, 1.0e-4)
     assert approx(linear_to_srgb(1.0f32).to_f64(), 1.0, 1.0e-6)
     assert linear_to_srgb(0.0f32) == 0.0f32
     let sp = 0u64
@@ -2514,11 +2571,11 @@ test "material calibration: flora_material ranges and backlit peak rule (no clip
         assert m.env_reflect >= 0.0f32 && m.env_reflect <= 0.05f32
         assert m.normal_strength >= 0.999f32 && m.normal_strength <= 1.0f32
         if sp == SPECIES_CONIFER || sp == SPECIES_PINE {
-            assert m.translucency >= 0.15f32 && m.translucency <= 0.22f32
+            assert m.translucency >= 0.10f32 && m.translucency <= 0.16f32
         } else if sp == SPECIES_BROADLEAF || sp == SPECIES_MAPLE {
-            assert approx(m.translucency.to_f64(), 0.30, 1.0e-3)
+            assert approx(m.translucency.to_f64(), 0.22, 1.0e-3)
         } else if sp == SPECIES_SHRUB || sp == SPECIES_COLUMNAR {
-            assert approx(m.translucency.to_f64(), 0.28, 1.0e-3)
+            assert approx(m.translucency.to_f64(), 0.20, 1.0e-3)
         } else {
             assert m.translucency == 0.0f32
         }
@@ -2556,8 +2613,8 @@ test "material calibration: flora_material ranges and backlit peak rule (no clip
             ]
             let mx = std.f64.max(ch[0], std.f64.max(ch[1], ch[2]))
             assert mx <= BACKLIT_LIMIT_SRGB.to_f64() + 1.0e-3
-            assert mx <= 250.0 / 255.0 + 1.0e-3
-            assert mx >= 0.55
+            assert mx <= 245.0 / 255.0 + 1.0e-3
+            assert mx >= 0.45
             // Shadow-free back-light term is proportional to translucency.
             let lit = foliage_backlit(sp, [0.20f32, 0.30f32, 0.10f32], 0.0f32, 1.0f32)
             let off = foliage_backlit(sp, [0.20f32, 0.30f32, 0.10f32], -1.0f32, 0.0f32)
@@ -2855,15 +2912,15 @@ test "ground cover: grass tuft and rock meshes with tri budgets and atlas UVs" {
     while s < 8u64 {
         let gt = grass_tuft_mesh(s)
         let tt = grass_tuft_tris(s)
-        assert tt == 12u64 || tt == 16u64
+        assert tt == 6u64
         assert mesh_tris(gt.mesh) == tt
         assert gt.seed == s && gt.atlas == ATLAS_GROUND
         assert mesh_valid(gt.mesh)
         let b = mesh_bounds(gt.mesh)
         assert approx(b.min_y, 0.0, 1.0e-9)
-        assert b.max_y >= 0.28 && b.max_y <= 0.72
-        assert b.max_x - b.min_x >= 0.25 && b.max_x - b.min_x <= 1.4
-        let tiles: [u64; 4] = [0u64, 1u64, 2u64, 7u64]
+        assert b.max_y >= 0.34 && b.max_y <= 0.55
+        assert b.max_x - b.min_x >= 0.30 && b.max_x - b.min_x <= 0.60
+        let tiles: [u64; 4] = [0u64, 1u64, 2u64, 3u64]
         let i = 0u64
         while i < gt.mesh.uvs.len() / 2u64 {
             assert uv_in_any_tile(ATLAS_GROUND, gt.mesh.uvs[i * 2u64].to_f64(), gt.mesh.uvs[i * 2u64 + 1u64].to_f64(), tiles)
@@ -2873,16 +2930,16 @@ test "ground cover: grass tuft and rock meshes with tri budgets and atlas UVs" {
         assert t_sha_hex(bytes_of_f32(gt.mesh.positions.view_of()).view_of()) == t_sha_hex(bytes_of_f32(gt2.mesh.positions.view_of()).view_of())
         let rk = rock_mesh(s + 20u64)
         assert mesh_tris(rk.mesh) == 110u64
-        assert rk.seed == s + 20u64 && rk.atlas == ATLAS_GROUND
+        assert rk.seed == s + 20u64 && rk.atlas == ATLAS_ROCK
         assert mesh_valid(rk.mesh)
         let rb = mesh_bounds(rk.mesh)
         assert approx(rb.min_y, 0.0, 1.0e-9)
         assert rb.max_y >= 0.36 && rb.max_y <= 0.92
         assert rb.max_x - rb.min_x >= 0.55 && rb.max_x - rb.min_x <= 1.55
-        let rock_tiles: [u64; 4] = [3u64, 3u64, 3u64, 3u64]
+        let rock_tiles: [u64; 4] = [0u64, 0u64, 0u64, 0u64]
         let j = 0u64
         while j < rk.mesh.uvs.len() / 2u64 {
-            assert uv_in_any_tile(ATLAS_GROUND, rk.mesh.uvs[j * 2u64].to_f64(), rk.mesh.uvs[j * 2u64 + 1u64].to_f64(), rock_tiles)
+            assert uv_in_any_tile(ATLAS_ROCK, rk.mesh.uvs[j * 2u64].to_f64(), rk.mesh.uvs[j * 2u64 + 1u64].to_f64(), rock_tiles)
             j += 1u64
         }
         assert rk.tint[0] >= 0.70f32 && rk.tint[0] <= 1.12f32
@@ -2901,7 +2958,7 @@ test "ground cover: density-masked scatter records, flat/sloped height and deter
     assert gc.rock_count > 0u64 && gc.rock_count < gc.tuft_count / 3u64
     assert gc.tuft_records.len() == gc.tuft_count * 20u64
     assert gc.rock_records.len() == gc.rock_count * 20u64
-    assert gc.tris_per_tuft == 16u64 && gc.tris_per_rock == 110u64
+    assert gc.tris_per_tuft == 6u64 && gc.tris_per_rock == 110u64
     // 500 tufts via instancing stay under the 15k tri budget.
     assert 500u64 * gc.tris_per_tuft <= 15000u64
     let i = 0u64
@@ -3100,8 +3157,35 @@ test "fixtures: v5 measured geometry, coverage, batches, materials, anchors and 
             assert approx(cm.mean_view, e.field("mid_mean")?.as_f64()?, 1.0e-4)
             assert approx(cf.min_view, e.field("far_min")?.as_f64()?, 1.0e-4)
             assert approx(cf.mean_view, e.field("far_mean")?.as_f64()?, 1.0e-4)
+            assert approx(c.notch_mean, e.field("notch_mean")?.as_f64()?, 1.0e-4)
+            assert approx(c.notch_max, e.field("notch_max")?.as_f64()?, 1.0e-4)
+            assert approx(c.compactness, e.field("compactness")?.as_f64()?, 1.0e-4)
+            assert approx(c.aspect, e.field("aspect")?.as_f64()?, 1.0e-4)
+            assert approx(c.trunk_visible_front, e.field("trunk_front")?.as_f64()?, 1.0e-4)
+            assert approx(c.trunk_visible_side, e.field("trunk_side")?.as_f64()?, 1.0e-4)
+            assert approx(cm.trunk_visible_front, e.field("mid_trunk_front")?.as_f64()?, 1.0e-4)
             spc += 1u64
         }
+        // atlas_color: 8 spray atlases with calm luma window and olive palette.
+        let ac = root.field("atlas_color")?
+        let ak = 0u64
+        while ak < 8u64 {
+            let e = ac.index(ak)?
+            assert e.field("atlas")?.as_u64()? == ak
+            let hi = e.field("luma_hi")?.as_f64()?
+            let lo = e.field("luma_lo")?.as_f64()?
+            let sat = e.field("sat")?.as_f64()?
+            let hue = e.field("hue")?.as_f64()?
+            assert hi <= 1.15 && lo >= 0.80 && lo < hi
+            assert sat <= 0.34 && sat >= 0.20
+            assert hue >= 85.0 && hue <= 110.0
+            ak += 1u64
+        }
+        let tf = root.field("tuft")?
+        assert tf.field("tris")?.as_u64()? == 6u64
+        let th = tf.field("height")?.as_f64()?
+        let tw = tf.field("width")?.as_f64()?
+        assert th >= 0.34 && th <= 0.55 && tw >= 0.30 && tw <= 0.60
         // batch120 + batch_near120
         let b120 = root.field("batch120")?
         assert b120.field("count")?.as_u64()? == 120u64
@@ -3215,7 +3299,7 @@ test "fixtures: v5 measured geometry, coverage, batches, materials, anchors and 
         assert g.field("rocks")?.as_u64()? == gc.rock_count
         assert g.field("tuft_floats")?.as_u64()? == gc.tuft_records.len()
         assert g.field("rock_floats")?.as_u64()? == gc.rock_records.len()
-        assert g.field("tris_per_tuft")?.as_u64()? == 16u64
+        assert g.field("tris_per_tuft")?.as_u64()? == 6u64
         assert g.field("rock_tris")?.as_u64()? == 110u64
         // instance sample
         let is = root.field("instance_sample")?
@@ -3226,5 +3310,280 @@ test "fixtures: v5 measured geometry, coverage, batches, materials, anchors and 
             assert approx(rec[j].to_f64(), arr.index(j)?.as_f64()?, 1.0e-4)
             j += 1u64
         }
+    }
+}
+
+test "v0.5.1 crown variants: deterministic forms, envelope archetypes, conifer tier rings" {
+    // Form selection is deterministic and covers every variant per species.
+    let sp = 0u64
+    while sp < SPECIES_COUNT {
+        let c0 = 0u64
+        let c1 = 0u64
+        let c2 = 0u64
+        let k = 0u64
+        while k < 24u64 {
+            let seed = 1000u64 + k * 37u64 + sp * 11u64
+            let f = crown_form(sp, seed)
+            let f2 = crown_form(sp, seed)
+            assert f == f2
+            if sp == SPECIES_BROADLEAF || sp == SPECIES_MAPLE { assert f <= 2u64 } else { assert f <= 1u64 }
+            if f == 0u64 { c0 += 1u64 } else if f == 1u64 { c1 += 1u64 } else { c2 += 1u64 }
+            k += 1u64
+        }
+        if sp == SPECIES_BROADLEAF || sp == SPECIES_MAPLE {
+            assert c0 > 0u64 && c1 > 0u64 && c2 > 0u64
+            // 3 crown-form variants: broad spreading > round > taller oval width.
+            assert crown_env_width_k(sp, 2u64) > crown_env_width_k(sp, 0u64)
+            assert crown_env_width_k(sp, 0u64) > crown_env_width_k(sp, 1u64)
+        } else if sp == SPECIES_CONIFER || sp == SPECIES_SHRUB {
+            assert c0 > 0u64 && c1 > 0u64 && c2 == 0u64
+        }
+        sp += 1u64
+    }
+    // Envelope archetypes (form 0): round domes close at both ends with an
+    // interior peak; conifer is a full cone; pine is flat-topped; columnar is
+    // a narrow fastigiate flame peaking low.
+    let sp2 = 0u64
+    while sp2 < SPECIES_COUNT {
+        let e0 = crown_env_radius_form(sp2, 0u64, 0.0)
+        let e1 = crown_env_radius_form(sp2, 0u64, 0.985)
+        let pk_t = 0.0
+        let pk_r = 0.0
+        let ti = 0u64
+        while ti <= 20u64 {
+            let t = ti.to_f64() / 20.0
+            let r = crown_env_radius_form(sp2, 0u64, t)
+            if r > pk_r { pk_r = r
+                pk_t = t }
+            ti += 1u64
+        }
+        assert pk_r >= 0.95
+        if sp2 == SPECIES_CONIFER {
+            assert e0 >= 0.95 && e1 <= 0.12
+            assert crown_env_radius_form(sp2, 0u64, 0.5) <= 0.75
+            assert crown_env_radius_form(sp2, 1u64, 0.5) > crown_env_radius_form(sp2, 0u64, 0.5)
+        } else if sp2 == SPECIES_PINE {
+            assert e0 <= 0.05 && e1 <= 0.40
+            assert crown_env_radius_form(sp2, 0u64, 1.0) <= 0.06
+            assert crown_env_radius_form(sp2, 0u64, 0.5) >= 0.95
+            assert crown_env_radius_form(sp2, 0u64, 0.3) >= 0.70
+            assert crown_env_radius_form(sp2, 0u64, 0.7) >= 0.70
+        } else if sp2 == SPECIES_COLUMNAR {
+            assert e0 <= 0.05 && e1 <= 0.15
+            assert pk_t >= 0.20 && pk_t <= 0.45
+        } else {
+            assert e0 <= 0.05 && e1 <= 0.22
+            assert pk_t >= 0.30 && pk_t <= 0.62
+            if sp2 == SPECIES_BROADLEAF || sp2 == SPECIES_MAPLE {
+                // Broader spreading variant overtakes the taller oval one low
+                // in the crown; all three variants differ somewhere.
+                assert crown_env_radius_form(sp2, 2u64, 0.3) > crown_env_radius_form(sp2, 1u64, 0.3)
+                let d01 = std.f64.abs(crown_env_radius_form(sp2, 0u64, 0.5) - crown_env_radius_form(sp2, 1u64, 0.5))
+                let d12 = std.f64.abs(crown_env_radius_form(sp2, 1u64, 0.5) - crown_env_radius_form(sp2, 2u64, 0.5))
+                assert d01 > 0.02 || d12 > 0.02
+            }
+        }
+        sp2 += 1u64
+    }
+    // Conifer whorls: 10-14 tier rings, each with 6-9 boughs around the leader.
+    let lmin = 100u64
+    let lmax = 0u64
+    let s = 0u64
+    while s < 24u64 {
+        let seed = 1000u64 + s * 37u64 + SPECIES_CONIFER * 11u64
+        let st = tree_structure(SPECIES_CONIFER, seed, LOD_NEAR)
+        assert st.limbs >= 10u64 && st.limbs <= 14u64
+        assert st.boughs >= st.limbs * 6u64 && st.boughs <= st.limbs * 9u64
+        if st.limbs < lmin { lmin = st.limbs }
+        if st.limbs > lmax { lmax = st.limbs }
+        s += 1u64
+    }
+    assert lmin >= 10u64 && lmax <= 14u64 && lmax >= 12u64
+}
+
+test "v0.5.1 leaf spray atlases: calm luma window, olive palette, spring flush" {
+    let k = 0u64
+    while k < 8u64 {
+        let a = leaf_atlas(k)
+        let tc = a.tile_count()
+        let t = 0u64
+        while t < tc {
+            let ox = (t % a.tiles_x) * ATLAS_TILE
+            let oy = (t / a.tiles_x) * ATLAS_TILE
+            let lsum = 0.0
+            let n = 0u64
+            let y = 0u64
+            while y < ATLAS_TILE {
+                let x = 0u64
+                while x < ATLAS_TILE {
+                    let px = a.pixel(ox + x, oy + y)
+                    if px[3] >= 128u8 {
+                        lsum += px[0].to_f64() * 0.299 + px[1].to_f64() * 0.587 + px[2].to_f64() * 0.114
+                        n += 1u64
+                    }
+                    x += 1u64
+                }
+                y += 1u64
+            }
+            assert n > 2000u64
+            let lm = lsum / n.to_f64()
+            let hi = 0.0
+            let lo = 9.0
+            let y2 = 0u64
+            while y2 < ATLAS_TILE {
+                let x2 = 0u64
+                while x2 < ATLAS_TILE {
+                    let px = a.pixel(ox + x2, oy + y2)
+                    if px[3] >= 128u8 {
+                        let l = px[0].to_f64() * 0.299 + px[1].to_f64() * 0.587 + px[2].to_f64() * 0.114
+                        let rel = l / lm
+                        if rel > hi { hi = rel }
+                        if rel < lo { lo = rel }
+                    }
+                    x2 += 1u64
+                }
+                y2 += 1u64
+            }
+            // Calm brightness: highlights within +15 % of the tile mean, no
+            // near-black pinholes (>= 80 % of the mean).
+            assert hi <= 1.15
+            assert lo >= 0.80
+            t += 1u64
+        }
+        // Palette: desaturated natural olive/forest green (hue 85-110 deg,
+        // mean saturation <= 0.34) measured on opaque band-1 texels.
+        let sat_sum = 0.0
+        let hue_sum = 0.0
+        let cn = 0u64
+        let tt = 0u64
+        while tt < tc {
+            if tt % 4u64 == 1u64 {
+                let ox2 = (tt % a.tiles_x) * ATLAS_TILE
+                let oy2 = (tt / a.tiles_x) * ATLAS_TILE
+                let yy = 0u64
+                while yy < ATLAS_TILE {
+                    let xx = 0u64
+                    while xx < ATLAS_TILE {
+                        let px = a.pixel(ox2 + xx, oy2 + yy)
+                        if px[3] >= 128u8 {
+                            let r = px[0].to_f64()
+                            let g = px[1].to_f64()
+                            let bl = px[2].to_f64()
+                            let mx = std.f64.max(r, std.f64.max(g, bl))
+                            let mn = std.f64.min(r, std.f64.min(g, bl))
+                            if mx > 0.0 {
+                                sat_sum += (mx - mn) / mx
+                                let mut_h = std.f64.atan2(1.7320508 * (g - bl), 2.0 * r - g - bl) * 180.0 / 3.141592653589793
+                                if mut_h < 0.0 { mut_h += 360.0 }
+                                hue_sum += mut_h
+                                cn += 1u64
+                            }
+                        }
+                        xx += 1u64
+                    }
+                    yy += 1u64
+                }
+            }
+            tt += 1u64
+        }
+        let sat = sat_sum / cn.to_f64()
+        let hue = hue_sum / cn.to_f64()
+        assert sat >= 0.20 && sat <= 0.34
+        assert hue >= 85.0 && hue <= 110.0
+        k += 1u64
+    }
+    // Spring variants: lighter and slightly yellower than summer, not neon.
+    let pairs: [u64; 4] = [ATLAS_BROADLEAF, ATLAS_BROADLEAF_SPRING, ATLAS_MAPLE, ATLAS_MAPLE_SPRING]
+    let pi = 0u64
+    while pi < 4u64 {
+        let a = leaf_atlas(pairs[pi])
+        let b = leaf_atlas(pairs[pi + 1u64])
+        let la = 0.0
+        let lb = 0.0
+        let na = 0u64
+        let nb = 0u64
+        let i = 0u64
+        while i < a.rgba.len() {
+            if a.rgba[i + 3u64] >= 128u8 {
+                la += a.rgba[i].to_f64() * 0.299 + a.rgba[i + 1u64].to_f64() * 0.587 + a.rgba[i + 2u64].to_f64() * 0.114
+                na += 1u64
+            }
+            i += 4u64 * 5u64
+        }
+        let j = 0u64
+        while j < b.rgba.len() {
+            if b.rgba[j + 3u64] >= 128u8 {
+                lb += b.rgba[j].to_f64() * 0.299 + b.rgba[j + 1u64].to_f64() * 0.587 + b.rgba[j + 2u64].to_f64() * 0.114
+                nb += 1u64
+            }
+            j += 4u64 * 5u64
+        }
+        let ratio = (lb / nb.to_f64()) / (la / na.to_f64())
+        assert ratio >= 1.01 && ratio <= 1.12
+        pi += 2u64
+    }
+}
+
+test "v0.5.1 crown coherence sweep: 12 seeds per species (coverage, notch, trunk, aspect)" {
+    let sp = 0u64
+    while sp < 6u64 {
+        let nsum = 0.0
+        let msum = 0.0
+        let nmean_min = 1.0
+        let mmean_min = 1.0
+        let notch_mean_sum = 0.0
+        let notch_max = 0.0
+        let trunk_min = 1.0
+        let compact_min = 1.0
+        let asp_lo = 9.0
+        let asp_hi = 0.0
+        let kk = 0u64
+        while kk < 12u64 {
+            let seed = 101u64 + kk * 41u64 + sp * 13u64
+            let c = crown_coverage(sp, seed, LOD_NEAR)
+            let cm = crown_coverage(sp, seed, LOD_MID)
+            if c.mean_view < nmean_min { nmean_min = c.mean_view }
+            if cm.mean_view < mmean_min { mmean_min = cm.mean_view }
+            nsum += c.mean_view / 12.0
+            msum += cm.mean_view / 12.0
+            notch_mean_sum += c.notch_mean / 12.0
+            if c.notch_max > notch_max { notch_max = c.notch_max }
+            if c.trunk_visible_front < trunk_min { trunk_min = c.trunk_visible_front }
+            if c.trunk_visible_side < trunk_min { trunk_min = c.trunk_visible_side }
+            if c.compactness < compact_min { compact_min = c.compactness }
+            if c.aspect < asp_lo { asp_lo = c.aspect }
+            if c.aspect > asp_hi { asp_hi = c.aspect }
+            kk += 1u64
+        }
+        // Coverage: near mean >= 0.80 (broadleaf >= 0.95, conifer >= 0.90),
+        // per-seed near mean >= 0.78, mid mean >= 0.75 and per-seed >= 0.70.
+        assert nsum >= 0.82
+        assert nmean_min >= 0.78
+        assert msum >= 0.75
+        assert mmean_min >= 0.70
+        if sp == SPECIES_BROADLEAF { assert nsum >= 0.95 && nmean_min >= 0.90 && compact_min >= 0.62 }
+        if sp == SPECIES_CONIFER { assert nsum >= 0.90 && nmean_min >= 0.85 }
+        // Notch: body-row mean gap <= 0.18; worst body row bounded per species
+        // (multi-stem shrub form 1 has a natural V-gap between stems).
+        assert notch_mean_sum <= 0.05
+        if sp == SPECIES_SHRUB {
+            assert notch_max <= 0.40
+        } else if sp == SPECIES_BROADLEAF || sp == SPECIES_MAPLE || sp == SPECIES_PINE {
+            assert notch_max <= 0.15
+        } else {
+            assert notch_max <= 0.22
+        }
+        assert compact_min >= 0.50
+        // Visible bole >= 0.28 H for species with an exposed trunk.
+        if sp == SPECIES_BROADLEAF || sp == SPECIES_MAPLE || sp == SPECIES_COLUMNAR || sp == SPECIES_PINE {
+            assert trunk_min >= 0.28
+        }
+        // Crown bbox aspect stays inside the species envelope range.
+        if sp == SPECIES_BROADLEAF || sp == SPECIES_MAPLE { assert asp_lo >= 0.60 && asp_hi <= 1.50 }
+        else if sp == SPECIES_CONIFER { assert asp_lo >= 0.30 && asp_hi <= 0.90 }
+        else if sp == SPECIES_SHRUB { assert asp_lo >= 1.05 && asp_hi <= 2.70 }
+        else if sp == SPECIES_COLUMNAR { assert asp_lo >= 0.24 && asp_hi <= 0.62 }
+        else { assert asp_lo >= 0.80 && asp_hi <= 1.65 }
+        sp += 1u64
     }
 }

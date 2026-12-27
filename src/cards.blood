@@ -57,12 +57,13 @@ pub fn tree_species_bark_only(species: u64) -> bool {
 }
 
 /// Linear RGB multiplier for card shade band 0..3 (darkest→lightest) applied
-/// to atlas albedo (see README). Values past 3 clamp to 3.
+/// to atlas albedo (see README): +-10 % luminance around band 2. Values past
+/// 3 clamp to 3.
 pub fn card_shade_tint(band: u64) -> [f32; 3] {
-    if band == 0u64 { [0.52, 0.56, 0.58] }
-    else if band == 1u64 { [0.78, 0.80, 0.80] }
-    else if band == 2u64 { [1.02, 1.02, 0.97] }
-    else { [1.24, 1.22, 1.12] }
+    if band == 0u64 { [0.86, 0.88, 0.86] }
+    else if band == 1u64 { [0.94, 0.95, 0.94] }
+    else if band == 2u64 { [1.0, 1.0, 0.99] }
+    else { [1.08, 1.08, 1.05] }
 }
 
 /// Shade band 0..3 for a shade value in `[0, 1]` (four equal bands; clamp,

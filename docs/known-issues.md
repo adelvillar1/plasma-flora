@@ -1,3 +1,97 @@
+## Burn-down status (2026-12-27) — v0.5.1
+
+25 KI rows (KI-1..KI-25): 12 historical rows updated, 8 v0.5.0 rows carried
+forward with v0.5.1 evidence, 5 new rows (KI-21..KI-25), all
+accepted/documented, 0 open. Version v0.5.1 (Blood 0.0.19); evidence: fresh
+workspace copy `blood check .` + `BLOOD_NO_VERDICT_CACHE=1 blood test .`
+**47/47 passed**, scratch numeric probe
+`~/.hermes/cache/scratch/flora-v5-probe/ws/plasma/floraprobe`, and the gpu3d
+v0.12.0 scratch renderer
+`~/.hermes/cache/scratch/flora-v5-probe/ws/plasma/flora5test` whose sheets
+live in `~/.hermes/cache/scratch/flora-v5-probe/out/`:
+`tree_closeup_day.png`, `conifer_closeup.png`, `forest_day.png`,
+`backlit_sunset.png`, `species_lineup.png`, `bark_closeup.png`,
+`ground_cover.png` (+ diagnostic `dbg_grass.png`; 3 vision rounds this
+version).
+
+### v0.5.1 rows (new: 5)
+
+- **KI-21 — v0.5.1 scratch render verdicts: structural FAIL causes fixed,
+  pixels still mid-range (Medium).** Orchestrator v0.5.0 verdicts FAIL
+  (tree_closeup_day: S-lobed/fragmented crown, hidden trunk; forest_day:
+  lollipop blobs, oversaturated emerald/lime, blocky undergrowth; backlit:
+  mint patches) → v0.5.1 verdicts: `tree_closeup_day` **3/5** (one coherent
+  oval crown, no notches/hourglass; visible trunk + flared base; calm muted
+  olive/forest twig sprays, no confetti; trunk still short/slim, branch
+  scaffold mostly hidden; shadow ragged/low-res with weak contact AO);
+  `conifer_closeup` **3/5** (full conical mass to the leader, no major gaps;
+  tiers still read as clumped needle masses rather than crisp whorled layers,
+  slight right-heavy lower bough, noisy/aliased grain, trunk visible only at
+  base); `species_lineup` **~3.4–3.5/5** (broadleaf 4, conifer 4, pine 4 after
+  smaller needle cards + open core, columnar 3.5, maple 3.5, bare 3.5, shrub
+  2.5 — still a speckled moss ball); `bark_closeup` **3/5** (muted olive-brown,
+  no orange-red; conifer/pine blotches and columnar horizontal banding
+  remain); `forest_day` **2.5/5** (solid hero crowns + trunks, muted palette,
+  lollipops gone; flat pastel ground, sparse/repetitive scatter, understory
+  tufts small); `backlit_sunset` **2/5** (measured foliage peak RGB
+  241,209,175 → max channel 241 ≤ 245, clip px 0 — but pale patchy glow is
+  still not a warm directional rim; see KI-16); `ground_cover` **2.5/5**
+  (tufts read as tapered grass tussocks in the debug sheet — 4/5 stylized /
+  3.5 natural, no opaque rock-card bleeds after moving rock out of the mip
+  atlas — but in-scene foreground tufts still show dark dense backs, scatter is
+  sparse polka-dot and the scratch ground plane is featureless). Honest
+  status: structural complaints fixed and verified by probes + renders, visual
+  quality now mid-range (~2.5–3.5/5) not photoreal.
+- **KI-22 — v0.5.0 ground-atlas mip bleed turned grass cards into rock
+  quads (fixed v0.5.1).** `ATLAS_GROUND` 2×2 held grass tiles 0–2 plus a
+  saturated rock tile 3; at coarse mips (anisotropic trilinear) the tiles
+  averaged together, producing opaque mottled cream/grey rock-faced grass
+  quads and alpha ≥ 0.5 rectangles in distant grass. Fixed by making all four
+  `ATLAS_GROUND` tiles grass blade sprays (binary alpha ~40 % opaque) and
+  moving the rock surface to standalone 256² `ATLAS_ROCK = 10`
+  (`leaf_atlas(ATLAS_ROCK)`, `rock_mesh` UVs tile 0); `texture_memory_total`
+  47,448,064 B. Residual: coarse mips still average blade alpha toward the
+  dense core, so far grass reads as dark green blobs / can fade under cutoff.
+- **KI-23 — Grass cards: narrow-base blade sprays, dark dense backs at
+  grazing angles (Low).** `grass_tuft_mesh` = 3 crossed thin blade cards (6
+  tris) with near-vertical up-biased normals; tiles paint arching blades from
+  a narrow base fitted inside the tile box (`grass_fit_len`) so clumps taper
+  instead of forming straight vertical walls. Remaining artifacts: three
+  crossed planes overlap into a dense dark core; grazing views show planar
+  cards; scatter still sparse/uniform on the scratch plane. Scratch rig draws
+  grass with `receive_shadow = false` to avoid self-shadow slabs and lets
+  ground receive tuft shadows.
+- **KI-24 — Back-lit translucency calibration: numeric rule ≤ 245, visual
+  glow still patchy (Low).** Translucency lowered to 0.22 broadleaf/maple,
+  0.20 shrub/columnar, 0.12 conifer, 0.14 pine, 0 bare;
+  `BACKLIT_LIMIT_SRGB = 245/255` (linear 0.9131), `BACKLIT_SUN` unchanged.
+  Rendered probe (maple, foliage `receive_shadow = false`, sun ×3.6): peak RGB
+  241,209,175, clip px 0. gpu3d still gates transmitted light by shadow
+  visibility (KI-16 kept as documentation): dense crowns self-shadow, and the
+  shadow-free probe lights whole camera-facing cards unevenly, reading as
+  pale mint-ish patches rather than a warm rim. Tint stays the natural leaf
+  albedo × warm sun; no clipping.
+- **KI-25 — Crown coherence achieved via lattice fill; residual limits
+  (Low).** `crown_form` + form-aware envelope + band×sector lattice fill give
+  near coverage 0.96 mean aggregate (per-species 0.91–1.00), mid 0.92
+  (0.84–1.00), fixture notch means ≤ 0.014 (worst body row 0.12–0.14; 12-seed
+  sweep maxima: broadleaf 0.065, maple 0.053, pine 0.079, conifer 0.176,
+  columnar 0.129, multi-stem shrub 0.361 from the natural V-gap between 2–3
+  stems), broadleaf compactness 0.754, trunk visible 0.287–0.61 H (broadleaf,
+  maple, columnar, pine ≥ 0.287). Residuals: `v5_axis` clamps lean to 4° and
+  scales asymmetry without touching `tree_params` (frozen legacy/v4 pins);
+  broadleaf/maple branch scaffold is still mostly hidden behind cards; shrub
+  crowns remain dense moss-like mounds; far LOD is still cluster cards with
+  no hysteresis.
+
+### v0.5.0 rows (carried forward; v0.5.1 status noted)
+
+- **KI-13 — v0.5.0 scratch render verdicts below the realism bar (Medium).**
+  Superseded numbers in KI-21: v0.5.0 sheets scored broadleaf ~2/5, conifer
+  ~2/5, bark ~3/5, forest ~2–3/5, backlit ~2.5/5, ground cover ~1.5–2/5,
+  lineup ~2.5/5 (orchestrator FAIL on tree_closeup_day / forest_day and
+  borderline FAIL on backlit_sunset). v0.5.1 scores ~2.5–3.5/5 (KI-21).
+
 ## Burn-down status (2026-12-27) — v0.5.0
 
 20 KI rows (KI-1..KI-20): 12 historical rows updated with v0.5.0 evidence plus
@@ -224,3 +318,8 @@ multiple vision rounds (see `tests/fixtures/NOTES.md`).
 | KI-18 | 2026-12-27 | Low | Crown lopsidedness/notches inherit lean/skew; columnar 2 stray clusters; conifer/columnar/maple below 75–85 % coverage | `crown_fill`, `build_v5_*` | Coverage probe + anchor fixture |
 | KI-19 | 2026-12-27 | Low | 45.0 MiB texture set (normal maps + seasonal atlas) above earlier ~32 MiB note | `src/textures.blood` | `texture_memory_total()` + TSV bytes |
 | KI-20 | 2026-12-27 | Low | Budgets near ceilings (149,943 tris; mid ≤2,924); far is card clusters, no tint silhouette/hysteresis | `src/growth.blood`, `src/cards.blood` | 24-seed budget tests + fixture batch120 |
+| KI-21 | 2026-12-27 | Medium | v0.5.1 vision verdicts mid-range (~2–3.5/5): tree 3, conifer 3, lineup ~3.4–3.5, bark 3, forest 2.5, backlit 2, ground 2.5 | whole library + scratch renderer | 3 vision rounds on `flora-v5-probe/out/*.png` (v0.5.1) |
+| KI-22 | 2026-12-27 | Medium | Ground-atlas mip bleed mixed rock tile into grass cards → opaque rock quads; fixed by standalone ATLAS_ROCK; far-mip dark blobs remain | `src/textures.blood` ATLAS_GROUND/ATLAS_ROCK, `src/ground.blood` | dbg_grass/ground_cover renders + atlas probes |
+| KI-23 | 2026-12-27 | Low | Crossed grass card cores look dark/planar at grazing angles; sparse uniform scatter on empty plane | `src/ground.blood` grass_tuft_mesh, grass tiles | dbg_grass vision rounds |
+| KI-24 | 2026-12-27 | Low | Backlit numeric peak 241 ≤ 245, but glow still patchy pale (not warm rim) due to shadow gating/uniform card lighting | `flora_material`, `BACKLIT_LIMIT_SRGB`, run_backlit | backlit_scan + vision |
+| KI-25 | 2026-12-27 | Low | Crown coherence probes pass; scaffold still hidden, shrub mossy, multi-stem V-gap, far LOD cluster cards | `crown_fill`, `crown_form`, `v5_axis` | coverage/notch/compact/trunk fixture + 12-seed sweep |

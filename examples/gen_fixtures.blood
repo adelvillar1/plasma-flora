@@ -1,15 +1,18 @@
-/// Fixture generator for `flora` v0.5.0. Run from the repo root:
+/// Fixture generator for `flora` v0.5.1. Run from the repo root:
 ///
 ///   blood run --release flora.main
 ///
 /// Writes every value from the library itself (no hand-invented numbers):
-/// PNG fixtures for all 9 leaf/ground atlases + 6 bark albedo + 6 bark normal
-/// maps, `flora_textures.tsv` (dimensions, bytes, PNG sha256, alpha coverage,
+/// PNG fixtures for all 9 leaf/ground atlases + the standalone 256² rock
+/// surface (`atlas_rock_surface.png`) + 6 bark albedo + 6 bark normal maps,
+/// `flora_textures.tsv` (dimensions, bytes, PNG sha256, alpha coverage,
 /// halo/border probes, band luminance), `flora_bark.tsv` (albedo + normal
 /// luminance / normal / seam stats), `flora_v4_measured.json` (frozen v0.4
 /// geometry via `build_tree_v4`) and `flora_v5_measured.json` (v5 growth-model
-/// geometry, species stats, coverage probes, instanced 120-tree batches,
-/// materials, anchors, instance-record sample, ground-cover sample).
+/// geometry, species stats, coverage + coherence probes (notch, compactness,
+/// aspect, trunk visibility), atlas colour stats, tuft sample, instanced
+/// 120-tree batches, materials, anchors, instance-record sample, ground-cover
+/// sample).
 namespace flora
 
 priv fn say(s: str) needs { std.sys.Stdio } {
@@ -81,6 +84,7 @@ priv fn atlas_name(kind: u64) -> str {
     else if kind == ATLAS_BROADLEAF_SPRING { "broadleaf_spring" }
     else if kind == ATLAS_MAPLE_SPRING { "maple_spring" }
     else if kind == ATLAS_GROUND { "ground" }
+    else if kind == ATLAS_ROCK { "rock_surface" }
     else { "broadleaf" }
 }
 
@@ -390,7 +394,7 @@ priv fn json_case_v5(sp: u64, seed: u64) -> str {
 
 priv fn gen_measured_v5() -> str {
     let out = std.bytes.Bytes.new()
-    out.push_str("{\n \"provenance\": \"captured from the flora v0.5.0 growth-model/instancing/ground-cover implementation (Blood 0.0.19) by examples/gen_fixtures.blood; see tests/fixtures/NOTES.md\",\n")
+    out.push_str("{\n \"provenance\": \"captured from the flora v0.5.1 growth-model/instancing/ground-cover implementation (Blood 0.0.19) by examples/gen_fixtures.blood; see tests/fixtures/NOTES.md\",\n")
     let sps: [u64; 14] = [0u64, 0u64, 0u64, 1u64, 1u64, 2u64, 2u64, 3u64, 3u64, 4u64, 4u64, 5u64, 5u64, 6u64]
     let sds: [u64; 14] = [101u64, 137u64, 211u64, 202u64, 311u64, 303u64, 505u64, 404u64, 517u64, 101u64, 211u64, 202u64, 311u64, 303u64]
     out.push_str(" \"geometry_cases\": [\n")
@@ -442,11 +446,84 @@ priv fn gen_measured_v5() -> str {
         let c = crown_coverage(spc, seed, LOD_NEAR)
         let cm = crown_coverage(spc, seed, LOD_MID)
         let cf = crown_coverage(spc, seed, LOD_FAR)
-        out.push_str("  {\"species\": ${spc}, \"seed\": ${seed}, \"near_front\": ${fmt_dec(c.front, 5)}, \"near_side\": ${fmt_dec(c.side, 5)}, \"near_diag\": ${fmt_dec(c.diag, 5)}, \"near_min\": ${fmt_dec(c.min_view, 5)}, \"near_mean\": ${fmt_dec(c.mean_view, 5)}, \"near_bbox\": ${fmt_dec(c.bbox_front, 5)}, \"mid_min\": ${fmt_dec(cm.min_view, 5)}, \"mid_mean\": ${fmt_dec(cm.mean_view, 5)}, \"far_min\": ${fmt_dec(cf.min_view, 5)}, \"far_mean\": ${fmt_dec(cf.mean_view, 5)}}")
+        out.push_str("  {\"species\": ${spc}, \"seed\": ${seed}, \"near_front\": ${fmt_dec(c.front, 5)}, \"near_side\": ${fmt_dec(c.side, 5)}, \"near_diag\": ${fmt_dec(c.diag, 5)}, \"near_min\": ${fmt_dec(c.min_view, 5)}, \"near_mean\": ${fmt_dec(c.mean_view, 5)}, \"near_bbox\": ${fmt_dec(c.bbox_front, 5)}, \"mid_min\": ${fmt_dec(cm.min_view, 5)}, \"mid_mean\": ${fmt_dec(cm.mean_view, 5)}, \"far_min\": ${fmt_dec(cf.min_view, 5)}, \"far_mean\": ${fmt_dec(cf.mean_view, 5)}, \"notch_mean\": ${fmt_dec(c.notch_mean, 5)}, \"notch_max\": ${fmt_dec(c.notch_max, 5)}, \"compactness\": ${fmt_dec(c.compactness, 5)}, \"aspect\": ${fmt_dec(c.aspect, 5)}, \"trunk_front\": ${fmt_dec(c.trunk_visible_front, 5)}, \"trunk_side\": ${fmt_dec(c.trunk_visible_side, 5)}, \"mid_trunk_front\": ${fmt_dec(cm.trunk_visible_front, 5)}}")
         if spc + 1u64 < 6u64 { out.push_str(",\n") } else { out.push_str("\n") }
         spc += 1u64
     }
     out.push_str(" ],\n")
+    // Atlas colour statistics: per-tile relative luma window, mean saturation
+    // and hue (deg) over opaque texels of band-1 tiles.
+    out.push_str(" \"atlas_color\": [\n")
+    let kc = 0u64
+    while kc < 8u64 {
+        let a = leaf_atlas(kc)
+        let tc = a.tiles_x * a.tiles_y
+        let t = 0u64
+        let worst_hi = 0.0
+        let worst_lo = 9.0
+        let sat_sum = 0.0
+        let hue_sum = 0.0
+        let col_n = 0u64
+        while t < tc {
+            let ox = (t % a.tiles_x) * ATLAS_TILE
+            let oy = (t / a.tiles_x) * ATLAS_TILE
+            let lsum = 0.0
+            let n = 0u64
+            let y = 0u64
+            while y < ATLAS_TILE {
+                let x = 0u64
+                while x < ATLAS_TILE {
+                    let px = a.pixel(ox + x, oy + y)
+                    if px[3] >= 128u8 {
+                        lsum += px[0].to_f64() * 0.299 + px[1].to_f64() * 0.587 + px[2].to_f64() * 0.114
+                        n += 1u64
+                    }
+                    x += 1u64
+                }
+                y += 1u64
+            }
+            let lm = if n > 0u64 { lsum / n.to_f64() } else { 1.0 }
+            let y2 = 0u64
+            while y2 < ATLAS_TILE {
+                let x2 = 0u64
+                while x2 < ATLAS_TILE {
+                    let px = a.pixel(ox + x2, oy + y2)
+                    if px[3] >= 128u8 {
+                        let l = px[0].to_f64() * 0.299 + px[1].to_f64() * 0.587 + px[2].to_f64() * 0.114
+                        let hi = l / lm
+                        if hi > worst_hi { worst_hi = hi }
+                        if hi < worst_lo { worst_lo = hi }
+                        if (t % 4u64) == 1u64 {
+                            let r = px[0].to_f64()
+                            let g = px[1].to_f64()
+                            let bl = px[2].to_f64()
+                            let mx = std.f64.max(r, std.f64.max(g, bl))
+                            let mn = std.f64.min(r, std.f64.min(g, bl))
+                            if mx > 0.0 {
+                                sat_sum += (mx - mn) / mx
+                                let mut_h = std.f64.atan2(1.7320508 * (g - bl), 2.0 * r - g - bl) * 180.0 / 3.141592653589793
+                                if mut_h < 0.0 { mut_h += 360.0 }
+                                hue_sum += mut_h
+                                col_n += 1u64
+                            }
+                        }
+                    }
+                    x2 += 1u64
+                }
+                y2 += 1u64
+            }
+            t += 1u64
+        }
+        let sat_m = if col_n > 0u64 { sat_sum / col_n.to_f64() } else { 0.0 }
+        let hue_m = if col_n > 0u64 { hue_sum / col_n.to_f64() } else { 0.0 }
+        out.push_str("  {\"atlas\": ${kc}, \"luma_hi\": ${fmt_dec(worst_hi, 4)}, \"luma_lo\": ${fmt_dec(worst_lo, 4)}, \"sat\": ${fmt_dec(sat_m, 4)}, \"hue\": ${fmt_dec(hue_m, 2)}}")
+        if kc + 1u64 < 8u64 { out.push_str(",\n") } else { out.push_str("\n") }
+        kc += 1u64
+    }
+    out.push_str(" ],\n")
+    let tg = grass_tuft_mesh(7u64)
+    let tgb = mesh_bounds(tg.mesh)
+    out.push_str(" \"tuft\": {\"tris\": ${grass_tuft_tris(7u64)}, \"height\": ${fmt_dec(tgb.max_y, 4)}, \"width\": ${fmt_dec(tgb.max_x - tgb.min_x, 4)}},\n")
     // 120-tree mixed 3-LOD TreeInstances (10 near, 30 mid, 80 far)
     let ti = tree_instances_new()
     let k = 0u64
@@ -592,6 +669,8 @@ fn main() -> u8 {
             tsv.push_str(atlas_stats_text(k))
             k += 1u64
         }
+        // Standalone rock surface texture (ATLAS_ROCK, 256x256 opaque).
+        tsv.push_str(atlas_stats_text(ATLAS_ROCK))
         let btsv = std.bytes.Bytes.new()
         btsv.push_str("kind\tid\tname\tw\th\tbytes\tpng_bytes\tsha256\tluma_min\tluma_max\tluma_mean\tseam_x_diff\tinner_x_diff\tseam_y_diff\tinner_y_diff\topaque_px\tnormal_png_bytes\tnormal_sha256\tnormal_mean_x\tnormal_mean_y\tnormal_mean_z\tnormal_std_z\tnormal_rms_xy\n")
         let b = 0u64
