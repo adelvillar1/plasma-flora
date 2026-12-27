@@ -43,6 +43,14 @@ pub const ATLAS_COUNT: u64 = 9
 /// mottled rock rectangles). Upload it as its own texture; its UVs come from
 /// `atlas_tile_uv(ATLAS_ROCK, 0, s, t, 0, false)`.
 pub const ATLAS_ROCK: u64 = 10
+/// Dense thin grass-blade atlas for `grass_clump_mesh` (512x512 RGBA, 2x2
+/// tiles = 4 shade bands, 256 px tiles, transparent background, binary alpha,
+/// RGB dilated). Kept separate from `ATLAS_GROUND` so clump blade art never
+/// shares mips with the tussock tiles.
+pub const ATLAS_GRASS_BLADES: u64 = 11
+/// The dense blade atlas is allocated after the 9 base atlases (0..8), the
+/// rock surface (10) and the grass blade atlas (11).
+pub const ATLAS_GRASS_BLADES_ID: u64 = 11
 
 /// Bark texture kinds.
 pub const BARK_BROADLEAF: u64 = 0
@@ -129,7 +137,7 @@ pub fn LeafAtlas.tile_count(a: LeafAtlas) -> u64 {
 /// top-left), inset by 1 px against filter bleed into neighbouring tiles.
 /// Out-of-range tiles wrap modulo the tile count; unknown kinds clamp to 0.
 pub fn atlas_tile_rect(kind: u64, tile: u64) -> [f32; 4] {
-    let k = if kind < ATLAS_COUNT { kind } else { 0u64 }
+    let k = if kind < ATLAS_COUNT || kind == ATLAS_ROCK || kind == ATLAS_GRASS_BLADES { kind } else { 0u64 }
     let d = atlas_dims(k)
     let w = d[0]
     let h = d[1]
@@ -250,6 +258,7 @@ pub fn bark_normal_bytes() -> u64 { BARK_W * BARK_H * 4u64 }
 /// `[w, h, tiles_x, tiles_y]` for atlas `kind` (unknown kinds clamp to 0).
 pub fn atlas_dims(kind: u64) -> [u64; 4] {
     if kind == ATLAS_ROCK { return [256u64, 256u64, 1u64, 1u64] }
+    if kind == ATLAS_GRASS_BLADES { return [512u64, 512u64, 2u64, 2u64] }
     let k = if kind < ATLAS_COUNT { kind } else { 0u64 }
     if k == ATLAS_BROADLEAF || k == ATLAS_MAPLE || k == ATLAS_CONIFER || k == ATLAS_BROADLEAF_SPRING {
         [1024u64, 1024u64, 4u64, 4u64]
@@ -259,8 +268,9 @@ pub fn atlas_dims(kind: u64) -> [u64; 4] {
 }
 
 /// Total bytes for all 9 atlases + the standalone rock surface (256x256) +
-/// all 6 bark albedo + 6 bark normal maps (one instance of each texture kind;
-/// a consumer need only upload the species it draws).
+/// the dense grass-blade atlas (512x512) + all 6 bark albedo + 6 bark normal
+/// maps (one instance of each texture kind; a consumer need only upload the
+/// species it draws).
 pub fn texture_memory_total() -> u64 {
     let t = 0u64
     let k = 0u64
@@ -268,7 +278,7 @@ pub fn texture_memory_total() -> u64 {
         t += leaf_atlas_bytes(k)
         k += 1u64
     }
-    t + BARK_COUNT * (bark_bytes() + bark_normal_bytes()) + 256u64 * 256u64 * 4u64
+    t + BARK_COUNT * (bark_bytes() + bark_normal_bytes()) + 256u64 * 256u64 * 4u64 + leaf_atlas_bytes(ATLAS_GRASS_BLADES)
 }
 
 /// PNG-encodes leaf/ground atlas `kind` (8-bit RGBA, straight alpha) via
@@ -526,7 +536,6 @@ priv fn draw_segment(
     let ddy = y1 - y0
     let len2 = ddx * ddx + ddy * ddy
     if len2 < 1.0e-6 { return }
-    let len = std.f64.sqrt(len2)
     let hw = if h0 > h1 { h0 } else { h1 }
     let bx0 = std.f64.floor(std.f64.min(x0, x1) - hw - 1.0).to_i64()
     let bx1 = std.f64.ceil(std.f64.max(x0, x1) + hw + 1.0).to_i64()
@@ -1088,6 +1097,88 @@ priv fn fill_tile_grass(mut b: Vec<u8>, tile: u64, spring: bool) -> () {
     }
 }
 
+/// Dense thin grass-blade tile for `ATLAS_GRASS_BLADES`: ~300 thin upright
+/// arching blades of varied height, angle and colour (muted olive/meadow
+/// greens with ~10-16 % dry straw blades) rooted across the full tile width,
+/// three layers (tall back, arching mid, short dense front skirt) for dense
+/// coverage, binary alpha after `tile_alpha_binarize`.
+priv fn fill_tile_grass_blades(mut b: Vec<u8>, tile: u64) -> () {
+    let r = rng_new(hash_u(0x0B1ADE01u64, tile, 53u64))
+    // Back layer: tall dense darker blades filling the full tile width.
+    let n_back = 150u64
+    let i0 = 0u64
+    while i0 < n_back {
+        let u = (i0.to_f64() + 0.5) / n_back.to_f64()
+        let sx = 14.0 + u * 228.0 + rng_signed(mut r) * 4.0
+        let sy = 246.0
+        let fan = (u - 0.5) * 0.70 + rng_signed(mut r) * 0.16
+        let ang = -1.5707963267948966 + fan
+        let len0 = 120.0 + 108.0 * rng_unit(mut r)
+        let len = grass_fit_len(sx, sy, ang, len0, 12.0, 244.0, 16.0, 244.0)
+        if len >= 40.0 {
+            let mut_ex = sx + std.f64.cos(ang) * len
+            let mut_ey = sy + std.f64.sin(ang) * len
+            let hw0 = 2.0 + 1.4 * rng_unit(mut r)
+            let tone = 0.82 + 0.20 * rng_unit(mut r)
+            let mx = sx + (mut_ex - sx) * 0.52
+            let my = sy + (mut_ey - sy) * 0.58
+            let dry = rng_unit(mut r) < 0.10
+            let rr = if dry { 118.0 } else { 92.0 }
+            let gg = if dry { 118.0 } else { 114.0 }
+            let bb = if dry { 74.0 } else { 70.0 }
+            draw_segment(mut b, sx, sy, mx, my, hw0, hw0 * 0.72, rr * tone, gg * tone, bb * tone)
+            draw_segment(mut b, mx, my, mut_ex, mut_ey, hw0 * 0.72, 1.1, (rr + 14.0) * tone, (gg + 16.0) * tone, (bb + 8.0) * tone)
+        }
+        i0 += 1u64
+    }
+    // Mid layer: varied-angle arching blades fanning outward from the base.
+    let n_mid = 96u64
+    let i = 0u64
+    while i < n_mid {
+        let u = (i.to_f64() + 0.5) / n_mid.to_f64()
+        let sx = 22.0 + u * 212.0 + rng_signed(mut r) * 8.0
+        let sy = 244.0
+        let bow = (0.22 + 0.38 * rng_unit(mut r)) * (if u < 0.5 { -1.0 } else { 1.0 })
+        let ang = -1.5707963267948966 + (u - 0.5) * 1.05 + bow * 0.40 + rng_signed(mut r) * 0.10
+        let len0 = 80.0 + 110.0 * rng_unit(mut r)
+        let len = grass_fit_len(sx, sy, ang, len0, 12.0, 244.0, 16.0, 244.0)
+        if len >= 36.0 {
+            let mut_ex = sx + std.f64.cos(ang) * len
+            let mut_ey = sy + std.f64.sin(ang) * len
+            let hw0 = 1.8 + 1.5 * rng_unit(mut r)
+            let tone = 0.90 + 0.18 * rng_unit(mut r)
+            let dry = rng_unit(mut r) < 0.16
+            let rr = if dry { 128.0 } else { 100.0 }
+            let gg = if dry { 124.0 } else { 122.0 }
+            let bb = if dry { 78.0 } else { 72.0 }
+            let mx = sx + (mut_ex - sx) * 0.55
+            let my = sy + (mut_ey - sy) * 0.60
+            draw_segment(mut b, sx, sy, mx, my, hw0, hw0 * 0.66, rr * tone, gg * tone, bb * tone)
+            draw_segment(mut b, mx, my, mut_ex, mut_ey, hw0 * 0.66, 0.9, (rr + 16.0) * tone, (gg + 18.0) * tone, (bb + 10.0) * tone)
+        }
+        i += 1u64
+    }
+    // Front layer: short dense blades near the base.
+    let n_front = 60u64
+    let k = 0u64
+    while k < n_front {
+        let u = (k.to_f64() + 0.5) / n_front.to_f64()
+        let sx = 16.0 + u * 224.0 + rng_signed(mut r) * 5.0
+        let sy = 248.0
+        let ang = -1.5707963267948966 + (u - 0.5) * 0.55 + rng_signed(mut r) * 0.20
+        let len0 = 40.0 + 58.0 * rng_unit(mut r)
+        let len = grass_fit_len(sx, sy, ang, len0, 12.0, 244.0, 16.0, 244.0)
+        if len >= 18.0 {
+            let mut_ex = sx + std.f64.cos(ang) * len
+            let mut_ey = sy + std.f64.sin(ang) * len
+            let hw0 = 2.4 + 1.4 * rng_unit(mut r)
+            let tone = 0.98 + 0.16 * rng_unit(mut r)
+            draw_segment(mut b, sx, sy, mut_ex, mut_ey, hw0, 1.1, 106.0 * tone, 128.0 * tone, 78.0 * tone)
+        }
+        k += 1u64
+    }
+}
+
 /// Opaque rock surface tile (ground atlas tile 3): layered grey-brown stone
 /// with cracks, lichen flecks and fine grain; full 256 px coverage.
 priv fn fill_tile_rock(mut b: Vec<u8>, tile: u64) -> () {
@@ -1363,6 +1454,16 @@ priv fn fill_tile(kind: u64, tile: u64) -> Vec<u8> {
     let b = buf_new(256u64, 256u64, 0u8)
     let spring = kind == ATLAS_BROADLEAF_SPRING || kind == ATLAS_MAPLE_SPRING
     let band = tile % CARD_SHADE_COUNT
+    if kind == ATLAS_GRASS_BLADES {
+        // Dense thin grass-blade tiles for grass_clump_mesh (4 shade bands):
+        // binary alpha, dilated RGB for mip/A2C safety, same edge padding.
+        fill_tile_grass_blades(mut b, tile)
+        tile_alpha_binarize(mut b)
+        tile_band_shade(mut b, band)
+        tile_edge_pad(mut b)
+        tile_dilate(mut b)
+        return b
+    }
     if kind == ATLAS_GROUND {
         // All 4 tiles are grass blade variants (bands 0..3): the rock surface
         // lives in the standalone ATLAS_ROCK texture so mip levels never mix
@@ -1410,7 +1511,7 @@ pub fn leaf_atlas(kind: u64) -> LeafAtlas {
         fill_tile_rock(mut rb, 0u64)
         return LeafAtlas { kind: ATLAS_ROCK, w: 256u64, h: 256u64, tiles_x: 1u64, tiles_y: 1u64, rgba: rb }
     }
-    let k = if kind < ATLAS_COUNT { kind } else { ATLAS_BROADLEAF }
+    let k = if kind < ATLAS_COUNT || kind == ATLAS_GRASS_BLADES { kind } else { ATLAS_BROADLEAF }
     let d = atlas_dims(k)
     let w = d[0]
     let h = d[1]

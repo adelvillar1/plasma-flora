@@ -1,6 +1,6 @@
 Package {
     name: "flora"
-    version: "0.5.1"
+    version: "0.6.0"
     entry: "flora.main"
     deps: [
         Dep { name: "geom" },

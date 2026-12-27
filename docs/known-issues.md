@@ -1,18 +1,73 @@
-## Burn-down status (2026-12-27) — v0.5.1
+## Burn-down status (2026-12-27) — v0.6.0
 
-25 KI rows (KI-1..KI-25): 12 historical rows updated, 8 v0.5.0 rows carried
-forward with v0.5.1 evidence, 5 new rows (KI-21..KI-25), all
-accepted/documented, 0 open. Version v0.5.1 (Blood 0.0.19); evidence: fresh
-workspace copy `blood check .` + `BLOOD_NO_VERDICT_CACHE=1 blood test .`
-**47/47 passed**, scratch numeric probe
-`~/.hermes/cache/scratch/flora-v5-probe/ws/plasma/floraprobe`, and the gpu3d
-v0.12.0 scratch renderer
-`~/.hermes/cache/scratch/flora-v5-probe/ws/plasma/flora5test` whose sheets
-live in `~/.hermes/cache/scratch/flora-v5-probe/out/`:
-`tree_closeup_day.png`, `conifer_closeup.png`, `forest_day.png`,
-`backlit_sunset.png`, `species_lineup.png`, `bark_closeup.png`,
-`ground_cover.png` (+ diagnostic `dbg_grass.png`; 3 vision rounds this
-version).
+31 KI rows (KI-1..KI-31): 25 historical rows carried forward with v0.5.1
+status noted, 6 new rows (KI-26..KI-31), all accepted/documented, 0 open.
+Version v0.6.0 (Blood 0.0.19); evidence: fresh workspace copy `blood check .`
++ `BLOOD_NO_VERDICT_CACHE=1 blood test .` **53/53 passed**, scratch numeric
+probe `~/.hermes/cache/scratch/flora-v6-probe/ws/plasma/probe6`, and the gpu3d
+v0.13.1 scratch renderer
+`~/.hermes/cache/scratch/flora-v6-probe/ws/plasma/flora6test` whose sheets
+live in `~/.hermes/cache/scratch/flora-v6-probe/out/`:
+`tree_closeup_day.png`, `wind_t0.png`, `wind_t15.png`, `backlit_sunset.png`,
+`grass_closeup.png`, `species_lineup.png`, `forest_day.png` (+ diagnostic
+`conifer_closeup.png`, `bark_closeup.png`, `ground_cover.png`,
+`dbg_grass.png`; 2 vision rounds this version).
+
+### v0.6.0 rows (new: 6)
+
+- **KI-26 — Wind limits: normals not rotated, base-at-y=0 height assumption,
+  instanced-sprite local height (Low).** gpu3d v0.13 wind displaces world XZ
+  using `bend = clamp(local.y / height, 0, 1)^2` and does not rotate normals,
+  so lighting does not swing with the geometry. `flora` wind specs set
+  `height = tree_params.height` (per seed) because all v5/v6 tree meshes have
+  base at local y = 0 (root skirts dip ~0.13–0.22 m below for terrain seating;
+  shrubs' card skirts dip ~0.18 m; pinned in `flora_v6_measured.json`), and
+  grass clumps have base exactly y = 0 (`height 0.50`, clumps 0.30–0.50 m).
+  Instanced cluster draws share `card_sprite_mesh` / `trunk_mesh` whose local
+  height is not the per-instance tree height, so wind on the instanced path
+  uses representative heights or direct canonical meshes. Wind sway verified
+  in `wind_t0`/`wind_t15` (66,958 px changed; shadow rows change too).
+- **KI-27 — Back-light floor limits: uniform shadowed lift flattens sunset
+  contrast (Low/Medium).** Floor 0.35 leafy / 0.30 conifer+pine keeps a warm
+  minimum transmission (`max(sun_vis, floor)`) in shadowed leaves, preserving
+  translucency and the ≤245 sRGB peak (worst-case peak 0.458–0.527 sRGB max
+  channel fraction; render scan 241,193,160 clip 0). In the sunset render the
+  floor removes v0.5.1's mint/pale patch defect but reads as a faint
+  neutral/olive lift rather than a directional golden rim; shadowed interior
+  can look evenly lit (vision 2–2.5/5).
+- **KI-28 — Grass clump limits: 12–15 crossed flat cards, vertical bristle
+  profile, boxy footprints, noisy shadows (Medium).** `grass_clump_mesh` uses
+  12–15 crossed thin blade cards (24–30 tris, 0.30–0.50 m, base y=0) sampling
+  the new `ATLAS_GRASS_BLADES`; vision 3/5 — reads as dense thin upright grass
+  blades rather than confetti, but clumps terminate at flat bases, have boxy
+  square footprints/vertical sides, stiff vertical blades, and noisy dithered
+  cast-shadow blotches; scatter caps at 400 clumps (32,000 B records) and reads
+  as salt-and-pepper dots in forest-scale views.
+- **KI-29 — Near branch window trade-offs: shelf-like crown underside, near/mid
+  silhouette difference, thin scaffold hierarchy (Medium).** Broadleaf/maple
+  near skip leaf volumes below 0.435 H (bare scaffold window; mid/far stay
+  closed) and raise card floor to 0.335 H, with 1.4× limb radius; lower-crown
+  fill drops from 0.988→0.825 (broadleaf) and 0.899→0.307 (maple) while near
+  coverage stays 0.958 / 0.859. Vision tree closeup 2.5/5: scaffold visible
+  but reads as a Y/slingshot under an abruptly undercut crown; taller seed 211
+  looked like poles holding a shelf (2/5). Near/mid silhouettes intentionally
+  differ in the lower crown; columnar keeps closed shell (window skipped to
+  avoid notches).
+- **KI-30 — Conifer whorl articulation still merges at distance (Medium).**
+  v0.6 reduces boughs per tier 6–9→5–7, alternates odd-tier radius by 0.82 and
+  pitch +0.05, drops needle volumes 4→3 per bough with 40 % thinner inner
+  core (lateral twigs kept). Geometry metrics hold (5–7 boughs/tier, coverage
+  0.949 near, notch sweep ≤ 0.231 ≤ 0.26), but lineup vision scores conifer
+  whorls 1.5–2/5 — tiers still read as fuzzy cones at near/mid lineup camera,
+  not crisp separated whorls.
+- **KI-31 — v0.6 vision verdicts mixed: branch/wind/grass gains offset by
+  lineup/forest composition and crown shape (Medium).** `tree_closeup_day`
+  2.5/5, `wind_t0/t15` 3/5, `backlit_sunset` 2–2.5/5, `grass_closeup` 3/5,
+  `species_lineup` ~2.3–2.4/5, `forest_day` 2–2.25/5. Numeric gates all pass
+  (coverage, branch window, grass clump tri/height/bounds, wind validity/base,
+  backlight peak ≤245, batch 144,785 ≤ 175k, textures 46.25 MiB); remaining
+  visual gaps are crown shape (egg/ball), flat undercut/shelf, occluded mid
+  snag and flat ground, conifer tier readability, and shadow blotches.
 
 ### v0.5.1 rows (new: 5)
 
@@ -323,3 +378,9 @@ multiple vision rounds (see `tests/fixtures/NOTES.md`).
 | KI-23 | 2026-12-27 | Low | Crossed grass card cores look dark/planar at grazing angles; sparse uniform scatter on empty plane | `src/ground.blood` grass_tuft_mesh, grass tiles | dbg_grass vision rounds |
 | KI-24 | 2026-12-27 | Low | Backlit numeric peak 241 ≤ 245, but glow still patchy pale (not warm rim) due to shadow gating/uniform card lighting | `flora_material`, `BACKLIT_LIMIT_SRGB`, run_backlit | backlit_scan + vision |
 | KI-25 | 2026-12-27 | Low | Crown coherence probes pass; scaffold still hidden, shrub mossy, multi-stem V-gap, far LOD cluster cards | `crown_fill`, `crown_form`, `v5_axis` | coverage/notch/compact/trunk fixture + 12-seed sweep |
+| KI-26 | 2026-12-27 | Low | Wind: normals not rotated (lighting static), local `.y/height` base-at-y=0 assumption (root skirts dip ≤0.22 m), instanced sprite/trunk local height mismatch | `src/wind.blood`, `flora_wind_seed`, `MeshOpts.wind` | wind fixture bounds + `wind_t0/t15` diff + vision |
+| KI-27 | 2026-12-27 | Medium | Back-light floor uniform 0.35/0.30 lift flattens sunset contrast (faint neutral glow, not golden rim); peak ≤245 holds (241,193,160) | `flora_material.backlight_floor`, `foliage_backlit_vis`, `backlit_floor_peak` | backlit unit tests + `backlit_scan` + vision |
+| KI-28 | 2026-12-27 | Medium | Grass clumps: 12–15 crossed flat cards, stiff vertical blades, boxy footprint/flat base, noisy shadow blotches; forest scatter reads as dots | `grass_clump_mesh`, `ATLAS_GRASS_BLADES`, `ground_cover_batch_clump` | clump geometry/scatter tests + `grass_closeup`/`forest_day` vision |
+| KI-29 | 2026-12-27 | Medium | Near branch window undercuts crown (shelf/Y scaffold look), near/mid lower silhouette differs, scaffold hierarchy thin | `LOW_BARE_BASE_FRAC`, `CROWN_BASE_RAISED_FRAC`, `SCAFFOLD_LIMB_RADIUS_K` | branch_visibility probe + `tree_closeup_day` N=2 vision rounds |
+| KI-30 | 2026-12-27 | Medium | Conifer whorl articulation (5–7 boughs/tier, 0.82 tier step, 3 vols) still reads fuzzy/merged at lineup distance | `build_v5_conifer`, `CONIFER_TIER_STEP_K`, `CONIFER_CORE_OPEN_K` | bough-count/notch/coverage tests + lineup vision |
+| KI-31 | 2026-12-27 | Medium | v0.6 vision verdicts: tree 2.5, wind 3, backlit 2–2.5, grass 3, lineup ~2.3–2.4, forest 2–2.25; crown shape/occluded snag/flat ground residuals | whole library + scratch renderer | 2 vision rounds on `flora-v6-probe/out/*.png` |

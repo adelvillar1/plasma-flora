@@ -15,6 +15,39 @@ pub const COVERAGE_GRID_H: u64 = 88u64
 /// Cutout alpha used by the coverage probe (matches `alpha_cutoff = 0.5`).
 pub const COVERAGE_ALPHA_CUTOFF: u8 = 128u8
 
+// ---------------------------------------------------------------- v0.6 tuning
+/// Visible-branch tuning (v0.6 near LOD).
+/// Scaffold limb/primary-branch radius multiplier for near broadleaf/maple
+/// (1.40, inside the 1.3-1.5 window); secondary radii follow.
+pub const SCAFFOLD_LIMB_RADIUS_K: f64 = 1.40
+/// Optional darker bark tint for lower scaffold limbs (linear RGB multiplier
+/// a renderer may apply to the bark material; the bark mesh itself is one
+/// material so this is exported for the consumer's scaffold draw/tint).
+pub const SCAFFOLD_BARK_TINT: [f32; 3] = [0.78, 0.76, 0.72]
+/// Raised near tree-card floor (fraction of height): broadleaf/maple/columnar
+/// cards start at 0.335 H so the bole + scaffolds read (was 0.282 H).
+pub const CROWN_BASE_RAISED_FRAC: f64 = 0.335
+/// v0.6 visible branch structure: near broadleaf/maple skip all leaf volumes
+/// centred below 0.435 H, raising the effective crown base into the 0.32-0.45
+/// H window and leaving the lower scaffolds bare (mid/far keep the closed
+/// crown shell).
+pub const LOW_BARE_BASE_FRAC: f64 = 0.435
+/// Lower-crown shell limit (fraction of height): below 0.46 H the near crown
+/// shell is thinned and its inner window opened to expose branch structure.
+pub const LOW_SHELL_LIMIT_FRAC: f64 = 0.46
+/// Fraction of lower-shell outer samples skipped (30 %, inside 25-35 %).
+pub const LOW_SHELL_THIN_K: f64 = 0.30
+/// Lower-crown window band (fraction of height): clusters inside the near
+/// crown shell between these heights are skipped so limbs show through.
+pub const LOW_WINDOW_BOT_FRAC: f64 = 0.355
+pub const LOW_WINDOW_TOP_FRAC: f64 = 0.425
+/// Fraction of lower-crown shell samples skipped outside the window.
+pub const LOW_WINDOW_OPEN_K: f64 = 0.60
+/// Conifer tier radius step factor for alternating whorls (odd tiers 0.82).
+pub const CONIFER_TIER_STEP_K: f64 = 0.82
+/// Conifer inner-core thinning (fraction of inner samples skipped, v0.6).
+pub const CONIFER_CORE_OPEN_K: f64 = 0.60
+
 // ---------------------------------------------------------------- crown envelope
 
 /// Crown-form variant for `(species, seed)`, deterministic:
@@ -232,13 +265,23 @@ pub struct TreeStructure {
     pub crown_r: f64
 }
 
-/// Builds the v5 tree for `(species, seed, lod)` and reports skeleton levels,
-/// taper radii, cluster/card counts and triangle totals. Unknown species → broadleaf.
+/// Builds the current (v0.6) tree for `(species, seed, lod)` and reports
+/// skeleton levels, taper radii, cluster/card counts and triangle totals.
+/// Unknown species → broadleaf.
 pub fn tree_structure(species: u64, seed: u64, lod: u64) -> TreeStructure {
+    tree_structure_ex(species, seed, lod, true)
+}
+
+/// Frozen v0.5.1 structure report (`build_tree_v5` recipe).
+pub fn tree_structure_v5(species: u64, seed: u64, lod: u64) -> TreeStructure {
+    tree_structure_ex(species, seed, lod, false)
+}
+
+priv fn tree_structure_ex(species: u64, seed: u64, lod: u64, v6: bool) -> TreeStructure {
     let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
     let p = tree_params(sp, seed)
     let mut_sk = skel_new()
-    let (bark, cards, track) = build_v5_full(sp, seed, lod, mut mut_sk)
+    let (bark, cards, track) = build_v5_ex(sp, seed, lod, mut mut_sk, v6)
     let cards_n = card_mesh_tris(cards) / 2u64
     TreeStructure {
         species: sp, seed: seed, lod: lod,
@@ -268,6 +311,7 @@ priv fn leaf_volume(
     size_lo: f64, size_hi: f64, n_cards: u64
 ) -> () {
     if n_cards == 0u64 || size_hi < 0.02 { return }
+    if cc.skip_below_y > 0.0 && center_in.y < cc.skip_below_y { return }
     let mut_dir = dir_in
     let dl = mut_dir.length()
     if dl < 1.0e-6 {
@@ -278,9 +322,16 @@ priv fn leaf_volume(
     let dir = mut_dir
     // Keep the cluster centre above the ground (cards may overlap slightly).
     let tree_like = p.species != SPECIES_SHRUB && p.species != SPECIES_CONIFER
-    let y_min = if tree_like { 0.282 * p.height } else { size_hi * 0.55 }
+    let y_min = if tree_like {
+        if cc.floor_y > 0.0 { cc.floor_y } else { 0.282 * p.height }
+    } else { size_hi * 0.55 }
     let cy = if center_in.y < y_min { y_min } else { center_in.y }
     let center = v3(center_in.x, cy, center_in.z)
+    if center_in.y < y_min && cc.floor_y > 0.0 {
+        // v0.6 raised-floor clamp: record the lifted centre as a wood anchor
+        // (the fill twig grows to the clamped height at the raised crown base).
+        cc.track.branches.push(center)
+    }
     let cr = p.crown_r
     // Shade: taller, more outer and sun-side clusters are lighter.
     let dx = center.x - cc.crown_c.x
@@ -503,7 +554,7 @@ priv fn wood_branch(
 /// - far LOD clamps instead (no twigs).
 priv fn crown_fill(
     mut bark: MeshBuf, mut cc: CardCtx, mut rng: Rng, p: TreeParams, species: u64, form: u64, lod: u64,
-    target: u64, size_k: f64, n_lo: u64, n_hi: u64
+    target: u64, size_k: f64, n_lo: u64, n_hi: u64, v6: bool
 ) -> () {
     if target == 0u64 { return }
     if cc.track.branches.len() == 0u64 { return }
@@ -548,7 +599,21 @@ priv fn crown_fill(
         // open core (inner-layer clusters skipped) so limbs and sky show
         // through and the crown does not read as a dense cauliflower ball.
         let pine_gap = !is_far && species == SPECIES_PINE && t > 0.18 && t < 0.92 && rf < 0.38 && u2 < 0.45
-        if gap_skip || pine_gap {
+        // v0.6 visible branch structure (near only, broadleaf/maple/columnar):
+        // an open window band at 0.355-0.425 H (a slice of the lower crown
+        // shell left to limb-attached volumes and bare wood) plus 30 % thinning
+        // of the remaining lower shell below 0.46 H, so thicker scaffolds and
+        // under-crown branches read through.
+        let wy_low = crown_base_y(p) + p.crown_h * t
+        let low_kind = species == SPECIES_BROADLEAF || species == SPECIES_MAPLE || species == SPECIES_COLUMNAR
+        let window_kind = species == SPECIES_BROADLEAF || species == SPECIES_MAPLE
+        let low_band = v6 && !is_mid && !is_far && low_kind && wy_low < LOW_SHELL_LIMIT_FRAC * p.height
+        let v6_window_skip = v6 && !is_mid && !is_far && window_kind && wy_low >= LOW_WINDOW_BOT_FRAC * p.height && wy_low <= LOW_WINDOW_TOP_FRAC * p.height
+        let v6_shell_skip = low_band && !v6_window_skip && (if window_kind { u2 < LOW_SHELL_THIN_K } else { u2 < LOW_SHELL_THIN_K && rf > 0.30 })
+        let v6_inner_skip = low_band && !window_kind && rf <= 0.30 && u2 < LOW_WINDOW_OPEN_K
+        // v0.6 conifer: sparser inner core so tier whorls read as rings.
+        let conifer_core = v6 && !is_mid && !is_far && species == SPECIES_CONIFER && t > 0.10 && t < 0.90 && rf < 0.30 && u2 < CONIFER_CORE_OPEN_K
+        if gap_skip || pine_gap || v6_shell_skip || v6_window_skip || v6_inner_skip || conifer_core {
             guard += 1u64
         } else {
             let pt0 = crown_env_point_f(species, form, p, t, az, rf)
@@ -616,7 +681,7 @@ priv fn crown_fill(
 priv fn build_v5_round(
     mut bark: MeshBuf, mut cc: CardCtx, p: TreeParams,
     is_mid: bool, lod: u64, mut r: Rng, mut sk: SkelCount, species: u64,
-    maple: bool
+    maple: bool, v6: bool
 ) -> () {
     let h = p.height
     let th = p.trunk_h
@@ -662,7 +727,8 @@ priv fn build_v5_round(
             if kl > cr * 0.30 { mut_len = kl }
         }
         let dir = v3(std.f64.cos(az) * ce, sin_e, std.f64.sin(az) * ce)
-        let r0 = cclamp(r_tr * (if maple { 0.52 } else { 0.54 }), 0.065, 0.13)
+        let lim_k = if v6 && !is_mid { SCAFFOLD_LIMB_RADIUS_K } else { 1.0 }
+        let r0 = cclamp(r_tr * (if maple { 0.52 } else { 0.54 }) * lim_k, 0.065, if v6 && !is_mid { 0.18 } else { 0.13 })
         let rm = r0 * 0.55
         let re = r0 * 0.24
         let lift = if maple { 0.08 } else { 0.06 }
@@ -710,7 +776,7 @@ priv fn build_v5_round(
                     if kk > cr * 0.12 { mut_slen = kk }
                 }
                 let st = v3(sp.x + sdx * mut_slen, sp.y + sdy * mut_slen, sp.z + sdz * mut_slen)
-                let sr0 = cclamp(rm * 0.62, 0.035, 0.07)
+                let sr0 = cclamp(rm * 0.62, 0.035, if v6 && !is_mid { 0.095 } else { 0.07 })
                 let sr1 = sr0 * 0.36
                 wood_seg(mut bark, sp, st, sr0, sr1, if is_mid { 3u64 } else { 4u64 }, mut r, 0.05)
                 if !is_mid { bark.bark_collar(sp, v3(sdx, sdy, sdz), sr0, 3u64, mut r) }
@@ -751,6 +817,45 @@ priv fn build_v5_round(
         }
         li += 1u64
     }
+    // v0.6 near: visible under-crown scaffold limbs attaching below the raised
+    // crown base with a secondary fork, so branch structure reads through the
+    // lower-crown windows. Small tri cost (~100 tris).
+    if v6 && !is_mid && !p.sapling {
+        let n_low = 2u64 + (hash_u(p.seed, 0x106B05u64, 3u64) % 2u64)
+        let li2 = 0u64
+        while li2 < n_low {
+            let tf = if n_low > 1u64 { li2.to_f64() / (n_low - 1u64).to_f64() } else { 0.5 }
+            let az = p.yaw + li2.to_f64() * 2.6 + 0.9 + rng_signed(mut r) * 0.30
+            let attach_y = th * (0.70 + 0.22 * tf) + rng_signed(mut r) * th * 0.02
+            let a = v5_axis(p, attach_y)
+            let elev = cclamp(0.22 + 0.22 * rng_unit(mut r), 0.16, 0.48)
+            let ce = std.f64.cos(elev)
+            let se = std.f64.sin(elev)
+            let dir = v3(std.f64.cos(az) * ce, se, std.f64.sin(az) * ce)
+            let llen = cr * (0.42 + 0.22 * rng_unit(mut r))
+            let r0l = cclamp(r_tr * 0.36, 0.045, 0.11)
+            let rml = r0l * 0.52
+            let rel = r0l * 0.20
+            let mid = v3(a.x + dir.x * llen * 0.52, a.y + dir.y * llen * 0.52 + llen * 0.03, a.z + dir.z * llen * 0.52)
+            let end = v3(a.x + dir.x * llen, a.y + dir.y * llen + llen * 0.05, a.z + dir.z * llen)
+            wood_seg(mut bark, a, mid, r0l, rml, 5u64, mut r, 0.05)
+            wood_seg(mut bark, mid, end, rml, rel, 4u64, mut r, 0.05)
+            bark.bark_collar(a, dir, r0l, 4u64, mut r)
+            cc.track.branches.push(a)
+            cc.track.branches.push(mid)
+            cc.track.branches.push(end)
+            let sgn = if (hash_u(p.seed, 0x106B05u64, 11u64 + li2) & 1u64) == 1u64 { 1.0 } else { -1.0 }
+            let saz = az + sgn * (0.50 + 0.40 * rng_unit(mut r))
+            let sel = cclamp(0.30 + 0.30 * rng_unit(mut r), 0.22, 0.70)
+            let slen = llen * (0.42 + 0.20 * rng_unit(mut r))
+            let sdir = v3(std.f64.cos(saz) * std.f64.cos(sel), std.f64.sin(sel), std.f64.sin(saz) * std.f64.cos(sel))
+            let st = mid.add(sdir.scale(slen))
+            wood_seg(mut bark, mid, st, rml * 0.72, rml * 0.30, 4u64, mut r, 0.05)
+            cc.track.branches.push(st)
+            sk.secondaries += 1u64
+            li2 += 1u64
+        }
+    }
     // Central leader wood inside the crown (visible between clusters).
     let l_mid = v5_axis(p, th + ch * 0.45).add(v3(rng_signed(mut r) * cr * 0.03, 0.0, rng_signed(mut r) * cr * 0.03))
     let l_end = v5_axis(p, th + ch * 0.86)
@@ -760,7 +865,7 @@ priv fn build_v5_round(
     cc.track.branches.push(l_end)
     // Single coherent envelope fill to the card budget.
     let target = card_tri_target(species, lod)
-    crown_fill(mut bark, mut cc, mut r, p, species, form, lod, target, 1.0, 2u64, 3u64)
+    crown_fill(mut bark, mut cc, mut r, p, species, form, lod, target, 1.0, 2u64, 3u64, v6)
 }
 
 // ---------------------------------------------------------------- conifer
@@ -772,7 +877,7 @@ priv fn build_v5_round(
 /// apex; crown fill for silhouette density.
 priv fn build_v5_conifer(
     mut bark: MeshBuf, mut cc: CardCtx, p: TreeParams,
-    is_mid: bool, lod: u64, mut r: Rng, mut sk: SkelCount
+    is_mid: bool, lod: u64, mut r: Rng, mut sk: SkelCount, v6: bool
 ) -> () {
     let h = p.height
     let cr = p.crown_r
@@ -809,13 +914,17 @@ priv fn build_v5_conifer(
         let tt = clamp01_t((y_i - y_base) / span)
         let env_r = cr * w_k * crown_env_radius_form(SPECIES_CONIFER, form, tt)
         let r_w = if env_r < cr * 0.08 { cr * 0.08 } else { env_r }
-        let n_b = 6u64 + (hash_u(p.seed, 0x7B01u64, i) % 4u64)
+        let n_b = if v6 { 5u64 + (hash_u(p.seed, 0x7B01u64, i) % 3u64) } else { 6u64 + (hash_u(p.seed, 0x7B01u64, i) % 4u64) }
+        // v0.6 tier articulation: alternating whorl lengths (odd tiers 0.82x)
+        // create visible radius steps, and odd tiers droop less for a stronger
+        // shadow gap between tier layers.
+        let tier_step = if v6 && i % 2u64 == 1u64 { CONIFER_TIER_STEP_K } else { 1.0 }
         let phase_i = tphase + i.to_f64() * 2.399963229728653
         let j = 0u64
         while j < n_b {
             let az_j = phase_i + j.to_f64() / n_b.to_f64() * TAU + rng_signed(mut r) * 0.05
-            let blen = r_w * (0.94 + 0.12 * rng_unit(mut r))
-            let pitch = -0.04 - 0.16 * rng_unit(mut r) - 0.07 * (1.0 - tt)
+            let blen = r_w * tier_step * (0.94 + 0.12 * rng_unit(mut r))
+            let pitch = -0.04 - 0.16 * rng_unit(mut r) - 0.07 * (1.0 - tt) + (if v6 && i % 2u64 == 1u64 { 0.05 } else { 0.0 })
             let cp = std.f64.cos(pitch)
             let sp = std.f64.sin(pitch)
             let bdx = std.f64.cos(az_j) * cp
@@ -832,10 +941,12 @@ priv fn build_v5_conifer(
             sk.boughs += 1u64
             if sk.limb_end_r == 0.0 { sk.limb_end_r = lr * 0.34 }
             // Needle-bough volumes along the drooping bough (continuous ring).
-            let n_v = if is_mid { 2u64 } else { 4u64 }
+            let n_v = if is_mid { 2u64 } else if v6 { 3u64 } else { 4u64 }
             let vi = 0u64
             while vi < n_v {
-                let s = if n_v == 2u64 { if vi == 0u64 { 0.46 } else { 0.94 } } else { 0.20 + 0.80 * vi.to_f64() / (n_v - 1u64).to_f64() }
+                let s = if n_v == 2u64 { if vi == 0u64 { 0.46 } else { 0.94 } }
+                    else if n_v == 3u64 { 0.30 + 0.68 * vi.to_f64() / 2.0 }
+                    else { 0.20 + 0.80 * vi.to_f64() / (n_v - 1u64).to_f64() }
                 let sag = blen * 0.15 * std.f64.pow(s, 1.6)
                 let pv = v3(hub.x + bdx * blen * s, hub.y + bdy * blen * s - sag, hub.z + bdz * blen * s)
                 let jit = rand_offset(mut r, cr * 0.025)
@@ -844,7 +955,9 @@ priv fn build_v5_conifer(
                 volume_at(mut cc, mut r, p, SPECIES_CONIFER, lod, pv.add(jit), axis, sk_size, 2u64, 3u64)
                 vi += 1u64
             }
-            // Lateral sub-bough (near) bridges neighbouring boughs inside the ring.
+            // Lateral sub-bough (near) bridges neighbouring boughs inside the
+            // ring. v0.6 keeps it (so near boughs still carry twig whips) but
+            // the tier step / bough-count changes keep inner tiers sparse.
             if !is_mid {
                 let si_s = 0.42 + 0.26 * rng_unit(mut r)
                 let sag = blen * 0.15 * std.f64.pow(si_s, 1.6)
@@ -882,7 +995,7 @@ priv fn build_v5_conifer(
         k += 1u64
     }
     let target = card_tri_target(SPECIES_CONIFER, lod)
-    crown_fill(mut bark, mut cc, mut r, p, SPECIES_CONIFER, form, lod, target, 1.0, 2u64, 3u64)
+    crown_fill(mut bark, mut cc, mut r, p, SPECIES_CONIFER, form, lod, target, 1.0, 2u64, 3u64, v6)
 }
 
 // ---------------------------------------------------------------- pine
@@ -892,7 +1005,7 @@ priv fn build_v5_conifer(
 /// 35-48 %, secondaries/twigs and flat crown pads.
 priv fn build_v5_pine(
     mut bark: MeshBuf, mut cc: CardCtx, p: TreeParams,
-    is_mid: bool, lod: u64, mut r: Rng, mut sk: SkelCount
+    is_mid: bool, lod: u64, mut r: Rng, mut sk: SkelCount, v6: bool
 ) -> () {
     let h = p.height
     let th = p.trunk_h
@@ -952,7 +1065,7 @@ priv fn build_v5_pine(
             if mut_len > max_len && max_len > cr * 0.20 { mut_len = max_len }
         }
         let dir = v3(std.f64.cos(az) * ce, sin_e, std.f64.sin(az) * ce)
-        let r0 = cclamp(r_tr * 0.58, 0.06, 0.12)
+        let r0 = cclamp(r_tr * 0.58 * (if v6 && !is_mid { 1.30 } else { 1.0 }), 0.06, if v6 && !is_mid { 0.16 } else { 0.12 })
         let rm = r0 * 0.50
         let re = r0 * 0.22
         if li == skip_limb {
@@ -1051,7 +1164,7 @@ priv fn build_v5_pine(
         pi += 1u64
     }
     let target = card_tri_target(SPECIES_PINE, lod)
-    crown_fill(mut bark, mut cc, mut r, p, SPECIES_PINE, form, lod, target, 1.0, 2u64, 3u64)
+    crown_fill(mut bark, mut cc, mut r, p, SPECIES_PINE, form, lod, target, 1.0, 2u64, 3u64, v6)
 }
 
 // ---------------------------------------------------------------- columnar
@@ -1061,7 +1174,7 @@ priv fn build_v5_pine(
 /// leaf-cluster volumes filling the spire envelope.
 priv fn build_v5_columnar(
     mut bark: MeshBuf, mut cc: CardCtx, p: TreeParams,
-    is_mid: bool, lod: u64, mut r: Rng, mut sk: SkelCount
+    is_mid: bool, lod: u64, mut r: Rng, mut sk: SkelCount, v6: bool
 ) -> () {
     let h = p.height
     let cr = p.crown_r
@@ -1103,8 +1216,8 @@ priv fn build_v5_columnar(
             if mut_len > max_len && max_len > cr * 0.20 { mut_len = max_len }
         }
         let dir = v3(std.f64.cos(az) * ce, sin_e, std.f64.sin(az) * ce)
-        let r0 = cclamp(r_tr * 0.40, 0.03, 0.07)
-        let r1 = cclamp(r_tr * 0.13, 0.012, 0.028)
+        let r0 = cclamp(r_tr * 0.40 * (if v6 && !is_mid { 1.30 } else { 1.0 }), 0.03, if v6 && !is_mid { 0.095 } else { 0.07 })
+        let r1 = cclamp(r_tr * (if v6 && !is_mid { 0.17 } else { 0.13 }), 0.012, if v6 && !is_mid { 0.036 } else { 0.028 })
         let mid = v3(mut_a.x + dir.x * mut_len * 0.52, mut_a.y + dir.y * mut_len * 0.52 + mut_len * 0.015, mut_a.z + dir.z * mut_len * 0.52)
         let end = v3(mut_a.x + dir.x * mut_len, mut_a.y + dir.y * mut_len + mut_len * 0.02, mut_a.z + dir.z * mut_len)
         wood_seg(mut bark, mut_a, mid, r0, r0 * 0.6, if is_mid { 3u64 } else { 4u64 }, mut r, 0.05)
@@ -1163,7 +1276,7 @@ priv fn build_v5_columnar(
         k += 1u64
     }
     let target = card_tri_target(SPECIES_COLUMNAR, lod)
-    crown_fill(mut bark, mut cc, mut r, p, SPECIES_COLUMNAR, form, lod, target, 1.0, 2u64, 3u64)
+    crown_fill(mut bark, mut cc, mut r, p, SPECIES_COLUMNAR, form, lod, target, 1.0, 2u64, 3u64, v6)
 }
 
 // ---------------------------------------------------------------- shrub
@@ -1172,7 +1285,7 @@ priv fn build_v5_columnar(
 /// with twigs and dense small-leaf cluster volumes; dome envelope.
 priv fn build_v5_shrub(
     mut bark: MeshBuf, mut cc: CardCtx, p: TreeParams,
-    is_mid: bool, lod: u64, mut r: Rng, mut sk: SkelCount
+    is_mid: bool, lod: u64, mut r: Rng, mut sk: SkelCount, v6: bool
 ) -> () {
     let h = p.height
     let cr = p.crown_r
@@ -1250,7 +1363,7 @@ priv fn build_v5_shrub(
         si += 1u64
     }
     let target = card_tri_target(SPECIES_SHRUB, lod)
-    crown_fill(mut bark, mut cc, mut r, p, SPECIES_SHRUB, form, lod, target, 1.0, 2u64, 3u64)
+    crown_fill(mut bark, mut cc, mut r, p, SPECIES_SHRUB, form, lod, target, 1.0, 2u64, 3u64, v6)
 }
 
 // ---------------------------------------------------------------- bare / winter
@@ -1259,7 +1372,7 @@ priv fn build_v5_shrub(
 /// forked twigs (bark only, no cards).
 priv fn build_v5_bare(
     mut bark: MeshBuf, mut cc: CardCtx, p: TreeParams,
-    is_mid: bool, lod: u64, mut r: Rng, mut sk: SkelCount
+    is_mid: bool, lod: u64, mut r: Rng, mut sk: SkelCount, v6: bool
 ) -> () {
     let h = p.height
     let th = p.trunk_h
@@ -1373,7 +1486,7 @@ priv fn build_v5_bare(
 /// Builds the far-LOD mesh: simple tapered bark trunk + billboard-ish leaf
 /// cluster cards placed across the crown envelope (`card_tri_target` tri
 /// budget: 150-400 tris total with the trunk).
-priv fn build_v5_far(mut bark: MeshBuf, mut cc: CardCtx, p: TreeParams, species: u64, mut r: Rng) -> () {
+priv fn build_v5_far(mut bark: MeshBuf, mut cc: CardCtx, p: TreeParams, species: u64, mut r: Rng, v6: bool) -> () {
     let h = p.height
     let cr = p.crown_r
     let r_tr = p.trunk_r
@@ -1437,14 +1550,15 @@ priv fn build_v5_far(mut bark: MeshBuf, mut cc: CardCtx, p: TreeParams, species:
         ai += 1u64
     }
     let target = card_tri_target(species, LOD_FAR)
-    crown_fill(mut bark, mut cc, mut r, p, species, form, LOD_FAR, target, 1.0, 2u64, 2u64)
+    crown_fill(mut bark, mut cc, mut r, p, species, form, LOD_FAR, target, 1.0, 2u64, 2u64, v6)
 }
 
 // ---------------------------------------------------------------- v5 build entry
 
-/// Internal v5 build: dispatches the growth model per species and returns
-/// `(bark, cards, track)`; `sk` receives the skeleton counters.
-priv fn build_v5_full(species: u64, seed: u64, lod: u64, mut sk: SkelCount) -> (MeshBuf, CardMesh, AnchorTrack) {
+/// Internal build (v6 when `v6` true, frozen v0.5.1 when false): dispatches
+/// the growth model per species and returns `(bark, cards, track)`; `sk`
+/// receives the skeleton counters.
+priv fn build_v5_ex(species: u64, seed: u64, lod: u64, mut sk: SkelCount, v6: bool) -> (MeshBuf, CardMesh, AnchorTrack) {
     let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
     let p = tree_params(sp, seed)
     let spec = textures_for(sp)
@@ -1452,44 +1566,90 @@ priv fn build_v5_full(species: u64, seed: u64, lod: u64, mut sk: SkelCount) -> (
     let track = anchor_new()
     let size_k = 1.0
     let cc = card_ctx_new(spec.leaf_atlas, crown_c, move track, size_k)
+    if v6 && (sp == SPECIES_BROADLEAF || sp == SPECIES_MAPLE || sp == SPECIES_COLUMNAR) {
+        cc.floor_y = CROWN_BASE_RAISED_FRAC * p.height
+        // v0.6 near open lower crown: broadleaf/maple skip every leaf volume
+        // centred below LOW_BARE_BASE_FRAC * H so the bole and scaffolds read
+        // (bare-branch window; mid/far keep the closed shell).
+        if lod != LOD_MID && lod != LOD_FAR && (sp == SPECIES_BROADLEAF || sp == SPECIES_MAPLE) {
+            cc.skip_below_y = LOW_BARE_BASE_FRAC * p.height
+        }
+    }
     let bark = mesh_new()
     let is_mid = lod == LOD_MID
     let r = rng_new(seed_mix(seed, 0x51A7E0u64 + sp * 37u64))
     cc.track.branches.push(v3(0.0, 0.0, 0.0))
     if lod == LOD_FAR {
-        build_v5_far(mut bark, mut cc, p, sp, mut r)
+        build_v5_far(mut bark, mut cc, p, sp, mut r, v6)
     } else if sp == SPECIES_CONIFER {
-        build_v5_conifer(mut bark, mut cc, p, is_mid, lod, mut r, mut sk)
+        build_v5_conifer(mut bark, mut cc, p, is_mid, lod, mut r, mut sk, v6)
     } else if sp == SPECIES_PINE {
-        build_v5_pine(mut bark, mut cc, p, is_mid, lod, mut r, mut sk)
+        build_v5_pine(mut bark, mut cc, p, is_mid, lod, mut r, mut sk, v6)
     } else if sp == SPECIES_COLUMNAR {
-        build_v5_columnar(mut bark, mut cc, p, is_mid, lod, mut r, mut sk)
+        build_v5_columnar(mut bark, mut cc, p, is_mid, lod, mut r, mut sk, v6)
     } else if sp == SPECIES_SHRUB {
-        build_v5_shrub(mut bark, mut cc, p, is_mid, lod, mut r, mut sk)
+        build_v5_shrub(mut bark, mut cc, p, is_mid, lod, mut r, mut sk, v6)
     } else if sp == SPECIES_BARE {
-        build_v5_bare(mut bark, mut cc, p, is_mid, lod, mut r, mut sk)
+        build_v5_bare(mut bark, mut cc, p, is_mid, lod, mut r, mut sk, v6)
     } else if sp == SPECIES_MAPLE {
-        build_v5_round(mut bark, mut cc, p, is_mid, lod, mut r, mut sk, sp, true)
+        build_v5_round(mut bark, mut cc, p, is_mid, lod, mut r, mut sk, sp, true, v6)
     } else {
-        build_v5_round(mut bark, mut cc, p, is_mid, lod, mut r, mut sk, sp, false)
+        build_v5_round(mut bark, mut cc, p, is_mid, lod, mut r, mut sk, sp, false, v6)
     }
     let cards = card_mesh_from_bands(cc.bands, spec.leaf_atlas)
     (bark, cards, move cc.track)
 }
 
-/// v5 textured meshes for `(species, seed, lod)`: near/mid return bark +
-/// leaf-cluster card mesh; far returns a simple bark trunk + billboard-ish
-/// cluster cards (no tint-slot silhouettes; `slots` empty in `TreeParts`).
+/// Current (v0.6) growth-model build.
+priv fn build_v5_full(species: u64, seed: u64, lod: u64, mut sk: SkelCount) -> (MeshBuf, CardMesh, AnchorTrack) {
+    build_v5_ex(species, seed, lod, mut sk, true)
+}
+
+/// Frozen v0.5.1 growth-model build (pinned by `flora_v5_measured.json`).
+priv fn build_v5_full_legacy(species: u64, seed: u64, lod: u64, mut sk: SkelCount) -> (MeshBuf, CardMesh, AnchorTrack) {
+    build_v5_ex(species, seed, lod, mut sk, false)
+}
+
+/// Current (v0.6) textured meshes for `(species, seed, lod)`: near/mid return
+/// bark + leaf-cluster card mesh; far returns a simple bark trunk + billboard-
+/// ish cluster cards (no tint-slot silhouettes; `slots` empty in `TreeParts`).
 pub fn build_v5_meshes(species: u64, seed: u64, lod: u64) -> (MeshBuf, CardMesh) {
     let mut_sk = skel_new()
     let (bark, cards, _track) = build_v5_full(species, seed, lod, mut mut_sk)
     (bark, cards)
 }
 
-/// Builds the v5 tree for `(species, seed, lod)` in local space: near/mid/far
-/// all return `bark` + `cards` (far = simple trunk + billboard cluster cards,
-/// `slots` empty). Unknown species → broadleaf; non-FAR/MID lod builds near.
+/// Frozen v0.5.1 meshes (`build_tree_v5` recipe).
+pub fn build_v5_meshes_v5(species: u64, seed: u64, lod: u64) -> (MeshBuf, CardMesh) {
+    let mut_sk = skel_new()
+    let (bark, cards, _track) = build_v5_full_legacy(species, seed, lod, mut mut_sk)
+    (bark, cards)
+}
+
+/// Frozen v0.5.1 tree build for `(species, seed, lod)`: near/mid/far all
+/// return `bark` + `cards` (`slots` empty). Kept verbatim for the pinned
+/// v0.5.1 fixture (`tests/fixtures/flora_v5_measured.json`); new work should
+/// call `build_tree` (v0.6: visible branches, conifer whorl steps, raised
+/// crown base).
 pub fn build_tree_v5(species: u64, seed: u64, lod: u64) -> TreeParts {
+    let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
+    let p = tree_params(sp, seed)
+    let slots = Vec.with_capacity<MeshBuf>(SLOT_COUNT)
+    let i = 0u64
+    while i < SLOT_COUNT {
+        slots.push(mesh_new())
+        i += 1u64
+    }
+    let lodn = if lod == LOD_FAR { LOD_FAR } else if lod == LOD_MID { LOD_MID } else { LOD_NEAR }
+    let (bark, cards) = build_v5_meshes_v5(sp, seed, lodn)
+    TreeParts { slots: slots, bark: bark, cards: cards, species: sp, seed: seed, lod: lod, params: p }
+}
+
+/// v0.6.0 tree build for `(species, seed, lod)`: same signature/structure as
+/// `build_tree_v5` with visible branch structure (near LOD: raised crown base
+/// 0.335 H, lower-shell windows below 0.46 H, thicker scaffolds + under-crown
+/// limbs), conifer whorl articulation, and all v0.5.1 crown/material work.
+pub fn build_tree_v6(species: u64, seed: u64, lod: u64) -> TreeParts {
     let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
     let p = tree_params(sp, seed)
     let slots = Vec.with_capacity<MeshBuf>(SLOT_COUNT)
@@ -1526,13 +1686,23 @@ pub fn build_tree_v4(species: u64, seed: u64, lod: u64) -> TreeParts {
     }
 }
 
-/// Anchor stats of the v5 near recipe: every cluster centre must lie within
-/// `crown_r * ANCHOR_TOL_FRAC` of a recorded branch/wood anchor point.
+/// Anchor stats of the current (v0.6) near recipe: every cluster centre must
+/// lie within `crown_r * ANCHOR_TOL_FRAC` of a recorded branch/wood anchor.
+pub fn tree_anchor_stats(species: u64, seed: u64) -> AnchorStats {
+    tree_anchor_stats_ex(species, seed, true)
+}
+
+/// Anchor stats of the frozen v0.5.1 near recipe (pinned by
+/// `flora_v5_measured.json`).
 pub fn tree_anchor_stats_v5(species: u64, seed: u64) -> AnchorStats {
+    tree_anchor_stats_ex(species, seed, false)
+}
+
+priv fn tree_anchor_stats_ex(species: u64, seed: u64, v6: bool) -> AnchorStats {
     let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
     let p = tree_params(sp, seed)
     let mut_sk = skel_new()
-    let (_bark, _cards, track) = build_v5_full(sp, seed, LOD_NEAR, mut mut_sk)
+    let (_bark, _cards, track) = build_v5_ex(sp, seed, LOD_NEAR, mut mut_sk, v6)
     let tol = p.crown_r * ANCHOR_TOL_FRAC
     let max_d = 0.0
     let stray = 0u64
@@ -1594,6 +1764,12 @@ pub struct CrownCoverage {
     pub aspect: f64
     pub trunk_visible_front: f64
     pub trunk_visible_side: f64
+    /// Front-view silhouette coverage in the lower-crown window band
+    /// y in [0.355 H, 0.425 H] (v0.6 branch-visibility probe: near broadleaf/
+    /// maple skip leaf volumes there for a bare scaffold window, so the value
+    /// drops relative to the dense mid LOD while overall coverage stays high).
+    /// 0 for bare/pine (no crown silhouette in the band).
+    pub low_fill: f64
 }
 
 /// Projects card-mesh vertex `idx` into the orthographic view's `(u, v)`
@@ -1636,7 +1812,18 @@ priv fn crown_inside_view(species: u64, form: u64, p: TreeParams, u: f64, v: f64
 /// atlas alpha at the interpolated triangle UV (cutoff
 /// `COVERAGE_ALPHA_CUTOFF`). Deterministic; bare trees have no cards and
 /// return zeros.
+/// Current (v0.6) rasterized coverage probe for `(species, seed, lod)`.
 pub fn crown_coverage(species: u64, seed: u64, lod: u64) -> CrownCoverage {
+    crown_coverage_ex(species, seed, lod, true)
+}
+
+/// Frozen v0.5.1 coverage probe (`build_tree_v5` recipe, pinned by
+/// `flora_v5_measured.json`).
+pub fn crown_coverage_v5(species: u64, seed: u64, lod: u64) -> CrownCoverage {
+    crown_coverage_ex(species, seed, lod, false)
+}
+
+priv fn crown_coverage_ex(species: u64, seed: u64, lod: u64, v6: bool) -> CrownCoverage {
     let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
     let p = tree_params(sp, seed)
     let lodn = if lod == LOD_FAR { LOD_FAR } else if lod == LOD_MID { LOD_MID } else { LOD_NEAR }
@@ -1647,12 +1834,12 @@ pub fn crown_coverage(species: u64, seed: u64, lod: u64) -> CrownCoverage {
             front: 0.0, side: 0.0, diag: 0.0, min_view: 0.0, mean_view: 0.0,
             bbox_front: 0.0, crown_px: 0u64, hit_px: 0u64,
             notch_mean: 0.0, notch_max: 0.0, compactness: 0.0, aspect: 0.0,
-            trunk_visible_front: 1.0, trunk_visible_side: 1.0
+            trunk_visible_front: 1.0, trunk_visible_side: 1.0, low_fill: 0.0
         }
     }
     let form = crown_form(sp, seed)
     let w_k = crown_env_width_k(sp, form)
-    let tp = build_tree_v5(sp, seed, lodn)
+    let tp = if v6 { build_tree(sp, seed, lodn) } else { build_tree_v5(sp, seed, lodn) }
     let m = tp.cards
     let al = leaf_atlas(spec.leaf_atlas)
     let nt = m.indices.len() / 3u64
@@ -1668,6 +1855,8 @@ pub fn crown_coverage(species: u64, seed: u64, lod: u64) -> CrownCoverage {
     let mut_bbox_front = 0.0
     let mut_crown_px = 0u64
     let mut_hit_px = 0u64
+    let mut_low_sil = 0u64
+    let mut_low_hit = 0u64
     let mut_notch_sum = 0.0
     let mut_notch_rows = 0u64
     let mut_notch_max = 0.0
@@ -1798,6 +1987,10 @@ pub fn crown_coverage(species: u64, seed: u64, lod: u64) -> CrownCoverage {
                     if gxi < mut_row_left { mut_row_left = gxi }
                     if gxi > mut_row_right { mut_row_right = gxi }
                     if hit[gidx] == 1u8 { mut_sil_hit += 1u64 }
+                    if view == 0u64 && wy >= LOW_WINDOW_BOT_FRAC * p.height && wy <= LOW_WINDOW_TOP_FRAC * p.height {
+                        mut_low_sil += 1u64
+                        if hit[gidx] == 1u8 { mut_low_hit += 1u64 }
+                    }
                 }
                 if view == 0u64 {
                     let y_base = crown_base_y(p)
@@ -1817,8 +2010,12 @@ pub fn crown_coverage(species: u64, seed: u64, lod: u64) -> CrownCoverage {
             // at least 8 grid cells wide): narrow spire tips and the ragged
             // base fringe are excluded.
             let t_row = if p.crown_h > 1.0e-9 { (wy - crown_base_y(p)) / p.crown_h } else { 0.5 }
+            // v0.6 opens the lower crown base for branches, so the notch body
+            // starts above the bare window (t >= 0.28); the frozen v0.5 probe
+            // keeps t >= 0.12.
+            let notch_t_lo = if v6 { 0.28 } else { 0.12 }
             if mut_row_sil >= 4u64 && mut_row_right > mut_row_left && (mut_row_right - mut_row_left + 1i64) >= 8i64
-                && t_row >= 0.12 && t_row <= 0.86 {
+                && t_row >= notch_t_lo && t_row <= 0.86 {
                 let mut_gap = 0u64
                 let mut_seen = false
                 let gx3 = mut_row_left
@@ -1869,6 +2066,7 @@ pub fn crown_coverage(species: u64, seed: u64, lod: u64) -> CrownCoverage {
         view += 1u64
     }
     let notch_mean = if mut_notch_rows > 0u64 { mut_notch_sum / mut_notch_rows.to_f64() } else { 0.0 }
+    let low_fill = if mut_low_sil > 0u64 { mut_low_hit.to_f64() / mut_low_sil.to_f64() } else { 0.0 }
     CrownCoverage {
         species: sp, seed: seed, lod: lodn,
         front: mut_view0, side: mut_view1, diag: mut_view2,
@@ -1876,7 +2074,8 @@ pub fn crown_coverage(species: u64, seed: u64, lod: u64) -> CrownCoverage {
         bbox_front: mut_bbox_front, crown_px: mut_crown_px, hit_px: mut_hit_px,
         notch_mean: notch_mean, notch_max: mut_notch_max,
         compactness: mut_compact, aspect: mut_aspect,
-        trunk_visible_front: mut_trunk_front, trunk_visible_side: mut_trunk_side
+        trunk_visible_front: mut_trunk_front, trunk_visible_side: mut_trunk_side,
+        low_fill: low_fill
     }
 }
 
@@ -1938,7 +2137,7 @@ pub fn canonical_seed(species: u64) -> u64 {
 /// variation of individual `tree_params` within the canonical silhouette.
 pub fn canonical_tree(species: u64, lod: u64) -> TreeParts {
     let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
-    build_tree_v5(sp, canonical_seed(sp), lod)
+    build_tree(sp, canonical_seed(sp), lod)
 }
 
 /// Per-instance width scale factor (x/z) relative to the canonical tree:
@@ -2397,10 +2596,11 @@ pub fn instanced_draw_count(ti: TreeInstances) -> u64 {
 
 // ---------------------------------------------------------------- materials
 
-/// Per-species foliage material calibration for gpu3d v0.12.0 `MeshOpts`
-/// material v2: `translucency`, `roughness`, `specular`, `env_reflect` and
-/// `normal_strength` (bark normal map strength 1.0). Bark draws use
-/// `translucency = 0` with `normal_texture = bark_normal(kind)`.
+/// Per-species foliage material calibration for gpu3d v0.13.0 `MeshOpts`
+/// material v3: `translucency`, `roughness`, `specular`, `env_reflect`,
+/// `normal_strength` (bark normal map strength 1.0) and `backlight_floor`
+/// (minimum shadowed transmission visibility, `MeshOpts.backlight_floor`).
+/// Bark draws use `translucency = 0` with `normal_texture = bark_normal(kind)`.
 @derive(Copy)
 pub struct TreeMaterial {
     pub species: u64
@@ -2409,29 +2609,38 @@ pub struct TreeMaterial {
     pub specular: f32
     pub env_reflect: f32
     pub normal_strength: f32
+    pub backlight_floor: f32
 }
+
+/// `backlight_floor` for leafy broadleaf/maple/shrub/columnar foliage.
+pub const BACKLIGHT_FLOOR_LEAFY: f32 = 0.35
+/// `backlight_floor` for needle conifer/pine foliage.
+pub const BACKLIGHT_FLOOR_CONIFER: f32 = 0.30
 
 /// Calibrated material for `species` (unknown → broadleaf): translucency
 /// 0.22 broadleaf/maple, 0.20 shrub/columnar, 0.12 conifer, 0.14 pine,
 /// 0.0 bare (bark-only); roughness 0.90-0.94; specular 0.04-0.06;
-/// env_reflect 0.01-0.02; normal_strength 1.0. Transmitted back light is the
-/// leaf albedo (warm olive/yellow-green tint) scaled by translucency.
+/// env_reflect 0.01-0.02; normal_strength 1.0; backlight_floor 0.35 for
+/// broadleaf/maple/shrub/columnar, 0.30 for conifer/pine, 0.0 for bare.
+/// Set `MeshOpts.backlight_floor = mat.backlight_floor` on foliage draws so
+/// shadowed canopy keeps a warm minimum transmission (gpu3d v0.13
+/// `trans_vis = max(sun_vis, floor)`); bark draws keep 0.0.
 pub fn flora_material(species: u64) -> TreeMaterial {
     let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
     if sp == SPECIES_CONIFER {
-        TreeMaterial { species: sp, translucency: 0.12f32, roughness: 0.92f32, specular: 0.04f32, env_reflect: 0.01f32, normal_strength: 1.0f32 }
+        TreeMaterial { species: sp, translucency: 0.12f32, roughness: 0.92f32, specular: 0.04f32, env_reflect: 0.01f32, normal_strength: 1.0f32, backlight_floor: BACKLIGHT_FLOOR_CONIFER }
     } else if sp == SPECIES_PINE {
-        TreeMaterial { species: sp, translucency: 0.14f32, roughness: 0.92f32, specular: 0.04f32, env_reflect: 0.01f32, normal_strength: 1.0f32 }
+        TreeMaterial { species: sp, translucency: 0.14f32, roughness: 0.92f32, specular: 0.04f32, env_reflect: 0.01f32, normal_strength: 1.0f32, backlight_floor: BACKLIGHT_FLOOR_CONIFER }
     } else if sp == SPECIES_SHRUB {
-        TreeMaterial { species: sp, translucency: 0.20f32, roughness: 0.90f32, specular: 0.05f32, env_reflect: 0.02f32, normal_strength: 1.0f32 }
+        TreeMaterial { species: sp, translucency: 0.20f32, roughness: 0.90f32, specular: 0.05f32, env_reflect: 0.02f32, normal_strength: 1.0f32, backlight_floor: BACKLIGHT_FLOOR_LEAFY }
     } else if sp == SPECIES_COLUMNAR {
-        TreeMaterial { species: sp, translucency: 0.20f32, roughness: 0.90f32, specular: 0.05f32, env_reflect: 0.02f32, normal_strength: 1.0f32 }
+        TreeMaterial { species: sp, translucency: 0.20f32, roughness: 0.90f32, specular: 0.05f32, env_reflect: 0.02f32, normal_strength: 1.0f32, backlight_floor: BACKLIGHT_FLOOR_LEAFY }
     } else if sp == SPECIES_BARE {
-        TreeMaterial { species: sp, translucency: 0.0f32, roughness: 0.94f32, specular: 0.06f32, env_reflect: 0.02f32, normal_strength: 1.0f32 }
+        TreeMaterial { species: sp, translucency: 0.0f32, roughness: 0.94f32, specular: 0.06f32, env_reflect: 0.02f32, normal_strength: 1.0f32, backlight_floor: 0.0f32 }
     } else if sp == SPECIES_MAPLE {
-        TreeMaterial { species: sp, translucency: 0.22f32, roughness: 0.90f32, specular: 0.05f32, env_reflect: 0.02f32, normal_strength: 1.0f32 }
+        TreeMaterial { species: sp, translucency: 0.22f32, roughness: 0.90f32, specular: 0.05f32, env_reflect: 0.02f32, normal_strength: 1.0f32, backlight_floor: BACKLIGHT_FLOOR_LEAFY }
     } else {
-        TreeMaterial { species: sp, translucency: 0.22f32, roughness: 0.90f32, specular: 0.05f32, env_reflect: 0.02f32, normal_strength: 1.0f32 }
+        TreeMaterial { species: sp, translucency: 0.22f32, roughness: 0.90f32, specular: 0.05f32, env_reflect: 0.02f32, normal_strength: 1.0f32, backlight_floor: BACKLIGHT_FLOOR_LEAFY }
     }
 }
 
@@ -2452,19 +2661,24 @@ pub fn linear_to_srgb(c: f32) -> f32 {
     s.to_f32()
 }
 
-/// Back-lit foliage radiance following gpu3d v0.12.0's material v2 rule:
-/// `albedo * (wrapped_ndl + max(back_ndl, 0) * translucency) * BACKLIT_SUN`,
-/// where `wrapped_ndl = max((n_dot_l + 0.5*t) / (1 + 0.5*t), 0)`. Returns
-/// linear RGB radiance.
-pub fn foliage_backlit(
-    species: u64, albedo: [f32; 3], n_dot_l: f32, back_n_dot_l: f32
+/// Back-lit foliage radiance following gpu3d v0.13.0's material v3 rule with
+/// explicit shadow visibility `sun_vis` in `[0, 1]`:
+/// `albedo * (wrapped_ndl * sun_vis + max(back_ndl, 0) * translucency *
+/// max(sun_vis, backlight_floor)) * BACKLIT_SUN`, where
+/// `wrapped_ndl = max((n_dot_l + 0.5*t) / (1 + 0.5*t), 0)`. The floor only
+/// lifts shadowed fragments (sun_vis = 1 leaves the value identical to the
+/// v0.5 shadow-free rule). Returns linear RGB radiance.
+pub fn foliage_backlit_vis(
+    species: u64, albedo: [f32; 3], n_dot_l: f32, back_n_dot_l: f32, sun_vis: f32
 ) -> [f32; 3] {
     let mat = flora_material(species)
     let t = mat.translucency
     let wndl_raw = (n_dot_l + 0.5f32 * t) / (1.0f32 + 0.5f32 * t)
     let wndl = if wndl_raw > 0.0f32 { wndl_raw } else { 0.0f32 }
     let back = if back_n_dot_l > 0.0f32 { back_n_dot_l } else { 0.0f32 }
-    let k = wndl + back * t
+    let vis = if sun_vis != sun_vis { 0.0f32 } else if sun_vis < 0.0f32 { 0.0f32 } else if sun_vis > 1.0f32 { 1.0f32 } else { sun_vis }
+    let trans_vis = if vis > mat.backlight_floor { vis } else { mat.backlight_floor }
+    let k = wndl * vis + back * t * trans_vis
     [
         albedo[0] * k * BACKLIT_SUN[0],
         albedo[1] * k * BACKLIT_SUN[1],
@@ -2472,16 +2686,117 @@ pub fn foliage_backlit(
     ]
 }
 
+/// Back-lit foliage radiance (full sun visibility, `sun_vis = 1`):
+/// `albedo * (wrapped_ndl + max(back_ndl, 0) * translucency) * BACKLIT_SUN`,
+/// where `wrapped_ndl = max((n_dot_l + 0.5*t) / (1 + 0.5*t), 0)`. Returns
+/// linear RGB radiance. Floor-independent (unshadowed fragments are unchanged
+/// by `backlight_floor`).
+pub fn foliage_backlit(
+    species: u64, albedo: [f32; 3], n_dot_l: f32, back_n_dot_l: f32
+) -> [f32; 3] {
+    foliage_backlit_vis(species, albedo, n_dot_l, back_n_dot_l, 1.0f32)
+}
+
 /// Worst-case back-lit peak (linear RGB) for `species` given the brightest
 /// leaf albedo channel triple `max_albedo_linear` (per-channel max of the
-/// species atlas): direct sun at `n_dot_l = 1` plus full back-lit
-/// transmission at `back_n_dot_l = 1`, i.e. `albedo * (1 + translucency) * BACKLIT_SUN`.
+/// species atlas): direct sun at `n_dot_l = 1`, `back_n_dot_l = 1`,
+/// `sun_vis = 1`, i.e. `albedo * (1 + translucency) * BACKLIT_SUN` — the
+/// floor cannot raise an unshadowed fragment above this, so a species whose
+/// unshadowed peak is ≤ 245/255 sRGB also stays ≤ 245 with its floor.
 pub fn backlit_peak(species: u64, max_albedo_linear: [f32; 3]) -> [f32; 3] {
-    let mat = flora_material(species)
-    let k = 1.0f32 + mat.translucency
-    [
-        max_albedo_linear[0] * k * BACKLIT_SUN[0],
-        max_albedo_linear[1] * k * BACKLIT_SUN[1],
-        max_albedo_linear[2] * k * BACKLIT_SUN[2]
-    ]
+    foliage_backlit_vis(species, max_albedo_linear, 1.0f32, 1.0f32, 1.0f32)
+}
+
+/// Shadowed back-lit peak (linear RGB): `sun_vis = 0`, `back_n_dot_l = 1`,
+/// `n_dot_l = 0` — the guaranteed warm glow a fully self-shadowed leaf card
+/// keeps through `backlight_floor`: `albedo * translucency *
+/// backlight_floor * BACKLIT_SUN` (plus wrapped ambient direct term
+/// `wndl * 0 = 0`). Warm because the leaf albedo and BACKLIT_SUN are
+/// R > B; bounded by `backlit_peak` (floor ≤ 1). Zero for bare.
+pub fn backlit_floor_peak(species: u64, max_albedo_linear: [f32; 3]) -> [f32; 3] {
+    foliage_backlit_vis(species, max_albedo_linear, 0.0f32, 1.0f32, 0.0f32)
+}
+
+// ---------------------------------------------------------------- branch visibility
+
+/// Visible branch-structure probe (v0.6 near LOD): compares the near tree's
+/// thinned lower-crown band (`low_fill` — front-view silhouette coverage in
+/// y in [0.30 H, 0.46 H]) against the dense mid LOD, plus scaffold radii and
+/// skeleton counts.
+@derive(Copy)
+pub struct BranchVisibility {
+    pub species: u64
+    pub seed: u64
+    pub near_low_fill: f64
+    pub mid_low_fill: f64
+    pub near_low_gap: f64
+    pub mid_low_gap: f64
+    pub near_coverage: f64
+    pub mid_coverage: f64
+    pub near_limb_end_r: f64
+    pub mid_limb_end_r: f64
+    pub near_secondaries: u64
+    pub mid_secondaries: u64
+    pub near_bark_tris: u64
+    pub mid_bark_tris: u64
+    /// Fraction of near/mid leaf cards whose centre sits below 0.46 H (lower
+    /// crown density probe; near < mid in v0.6).
+    pub near_low_card_frac: f64
+    pub mid_low_card_frac: f64
+    /// Fraction of near/mid leaf cards whose centre sits in the open window
+    /// band 0.355-0.425 H (near skips crown-shell clusters there, so near is
+    /// much lower than mid).
+    pub near_window_card_frac: f64
+    pub mid_window_card_frac: f64
+}
+
+/// Per-card centre band fractions `[low(<0.46H), window(0.355-0.425H)]` for a
+/// card mesh at tree `height` (each quad = 6 indices / 4 contiguous vertices).
+priv fn card_band_fracs(m: CardMesh, height: f64) -> [f64; 2] {
+    let nq = m.indices.len() / 6u64
+    if nq == 0u64 || height <= 1.0e-9 { return [0.0, 0.0] }
+    let low = 0u64
+    let win = 0u64
+    let q = 0u64
+    while q < nq {
+        let base = m.indices[q * 6u64].to_u64()
+        let cy = (m.positions[base * 3u64 + 1u64].to_f64()
+            + m.positions[(base + 1u64) * 3u64 + 1u64].to_f64()
+            + m.positions[(base + 2u64) * 3u64 + 1u64].to_f64()
+            + m.positions[(base + 3u64) * 3u64 + 1u64].to_f64()) * 0.25
+        let yf = cy / height
+        if yf < LOW_SHELL_LIMIT_FRAC { low += 1u64 }
+        if yf >= LOW_WINDOW_BOT_FRAC && yf <= LOW_WINDOW_TOP_FRAC { win += 1u64 }
+        q += 1u64
+    }
+    [low.to_f64() / nq.to_f64(), win.to_f64() / nq.to_f64()]
+}
+
+/// Measures the v0.6 branch-visibility probes for `(species, seed)`:
+/// `near_low_fill` vs `mid_low_fill` (open gaps / lower crown density:
+/// near should be lower than mid while `near_coverage` stays high), gap =
+/// 1 - fill, limb radii (`tree_structure` limb_end_r) and secondary counts.
+/// `SPECIES_BARE` and unknown ids follow `crown_coverage` conventions.
+pub fn branch_visibility(species: u64, seed: u64) -> BranchVisibility {
+    let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
+    let cn = crown_coverage(sp, seed, LOD_NEAR)
+    let cm = crown_coverage(sp, seed, LOD_MID)
+    let sn = tree_structure(sp, seed, LOD_NEAR)
+    let sm = tree_structure(sp, seed, LOD_MID)
+    let p = tree_params(sp, seed)
+    let tn = build_tree(sp, seed, LOD_NEAR)
+    let tm = build_tree(sp, seed, LOD_MID)
+    let fn_ = card_band_fracs(tn.cards, p.height)
+    let fm_ = card_band_fracs(tm.cards, p.height)
+    BranchVisibility {
+        species: sp, seed: seed,
+        near_low_fill: cn.low_fill, mid_low_fill: cm.low_fill,
+        near_low_gap: 1.0 - cn.low_fill, mid_low_gap: 1.0 - cm.low_fill,
+        near_coverage: cn.mean_view, mid_coverage: cm.mean_view,
+        near_limb_end_r: sn.limb_end_r, mid_limb_end_r: sm.limb_end_r,
+        near_secondaries: sn.secondaries, mid_secondaries: sm.secondaries,
+        near_bark_tris: sn.bark_tris, mid_bark_tris: sm.bark_tris,
+        near_low_card_frac: fn_[0], mid_low_card_frac: fm_[0],
+        near_window_card_frac: fn_[1], mid_window_card_frac: fm_[1]
+    }
 }

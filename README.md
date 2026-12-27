@@ -1,19 +1,21 @@
 # flora
 
 Use when you need deterministic procedural vegetation with real growth-model
-crowns and texture-driven foliage on **gpu3d v0.12.0 material v2**: 7 species
+crowns and texture-driven foliage on **gpu3d v0.13 material v3** (wind,
+back-light floor, ORM/env slots): 7 species
 (broadleaf/oak, conifer fir/spruce, shrub, columnar, maple, pine, bare) built
 from per-species multi-level branch skeletons (bole → scaffold limbs →
 secondary branches → twigs) wrapped in dense 3D leaf-cluster card volumes, 3
-LOD levels, 9 procedural RGBA atlases (1024²/512², RGB-dilated halo-free,
-seasonal spring/summer variants + grass tiles) plus a standalone 256² rock
+LOD levels, 10 procedural RGBA atlases (1024²/512², RGB-dilated halo-free,
+seasonal spring/summer variants + grass/ground + dense grass-blade atlas) plus a standalone 256² rock
 surface texture, 6 tileable 512×1024 bark
-albedo maps **plus 6 matching normal maps**, calibrated translucency/roughness
-materials with a tested back-lit energy rule, gpu3d v0.12.0 `InstanceBatch`
+albedo maps **plus 6 matching normal maps**, calibrated translucency/roughness/
+backlight-floor materials with a tested back-lit energy rule, per-species wind
+specs, visible near-LOD branch scaffolds, gpu3d `InstanceBatch`
 record helpers (20-float per-instance records), and ground-cover builders
-(grass tufts + boulders + density-masked scatter).
+(grass tufts + dense grass clumps + leaf litter + boulders + density-masked scatter).
 
-Status: **v0.5.1** (Blood 0.0.19). Pure data library: no `needs`, no failures,
+Status: **v0.6.0** (Blood 0.0.19). Pure data library: no `needs`, no failures,
 no I/O, no GPU dependency. Dependencies `geom` and `png` (`Dep { name: "geom" }`,
 `Dep { name: "png" }`). No app/sky vocabulary.
 
@@ -46,13 +48,15 @@ still `build_tree_legacy` / `tree_batch_add`):
   read lighter and furrows darker (coherent with the normal map); normal map
   probes mean/energy/periodicity.
 - **Material calibration**: `TreeMaterial` / `flora_material(species)` →
-  `{ translucency, roughness, specular, env_reflect, normal_strength }`
-  (broadleaf/maple 0.22, shrub/columnar 0.20, conifer 0.12, pine 0.14, bare 0;
-  roughness 0.90–0.94; specular 0.04–0.06; env_reflect 0.01–0.02;
-  normal_strength 1.0) plus `BACKLIT_SUN`, `BACKLIT_LIMIT_SRGB` (245/255),
-  `foliage_backlit` and `backlit_peak` implementing and testing the back-lit
-  energy rule (brightest leaf texel lit from behind at `BACKLIT_SUN` stays
-  ≤ 245/255 sRGB, no clipping).
+  `{ translucency, roughness, specular, env_reflect, normal_strength,
+  backlight_floor }` (broadleaf/maple 0.22, shrub/columnar 0.20, conifer 0.12,
+  pine 0.14, bare 0; roughness 0.90–0.94; specular 0.04–0.06;
+  env_reflect 0.01–0.02; normal_strength 1.0; backlight_floor 0.35 leafy,
+  0.30 conifer/pine, 0 bare) plus `BACKLIT_SUN`, `BACKLIT_LIMIT_SRGB` (245/255),
+  `foliage_backlit` / `foliage_backlit_vis`, `backlit_peak` /
+  `backlit_floor_peak` implementing and testing the v0.13 back-lit energy rule
+  (brightest leaf texel lit from behind at `BACKLIT_SUN` stays ≤ 245/255 sRGB,
+  no clipping).
 - **Instancing**: `TreeInstances` (positions, yaw, scale, tint rgb, uv_flip),
   `tree_instance_record` → 20-float gpu3d record (column-major Mat4 +
   linear tint + uv_flip), `export_instance_records` for canonical
@@ -130,14 +134,70 @@ foliage, patchy conifer, mint backlit highlights, blocky grass):
   distant grass quads into opaque mottled rock cards). `rock_mesh` UVs point at
   `ATLAS_ROCK` tile 0; `GroundCover.tris_per_tuft = 6`, 500 tufts = 3,000 tris.
 
+**v0.6.0 (Wave 10 Phase 3 — wind, back-light floor, branch structure, grass
+clump atlas and LOD budgets)** responds to the Wave 10 shader-leap plan (Decisions 7/8/9):
+
+- **Per-species wind specs** (`src/wind.blood`): `WindSpec { amp, freq, height,
+  dir }` (gpu3d `Wind`-compatible), `flora_wind(species)` and
+  `flora_wind_seed(species, seed)`. Amp broadleaf/maple 0.085–0.09, conifer
+  0.04, shrub 0.05, columnar 0.04, pine 0.05, bare 0.03; freq 0.80–1.25 rad/s;
+  `dir = (1, 0)`; `height` matches the tree height (canonical or per-seed) so
+  the gpu3d `local.y / height` bend reaches 1 at the crown apex. All v5/v6
+  meshes have base at local y = 0 (root skirts dip ≤ 0.22 m below for terrain
+  seating; pinned in `tests/fixtures/flora_v6_measured.json`). `wind_spec_valid`
+  mirrors gpu3d validation; `wind_bend(height, y)` is the quadratic bend rule.
+- **Back-light floor:** `flora_material(species)` gains `backlight_floor`
+  (0.35 broadleaf/maple/shrub/columnar, 0.30 conifer/pine, 0 bare) and
+  `BACKLIGHT_FLOOR_LEAFY` / `BACKLIGHT_FLOOR_CONIFER`;
+  `foliage_backlit_vis(..., sun_vis)` and `backlit_floor_peak` implement the
+  gpu3d v0.13 `max(sun_vis, floor)` transmission rule. Translucency values are
+  unchanged; the worst-case backlit peak stays ≤ 245/255 (tested).
+- **Visible branch structure (near LOD only):** broadleaf/maple raise the crown
+  base to `CROWN_BASE_RAISED_FRAC = 0.335 H` and skip all leaf volumes centred
+  below `LOW_BARE_BASE_FRAC = 0.435 H` (bare scaffold window; mid/far keep the
+  closed shell); remaining lower-shell samples are thinned 30 %
+  (`LOW_SHELL_THIN_K`). Primary scaffold limb radius × `SCAFFOLD_LIMB_RADIUS_K
+  = 1.4` (broadleaf/maple, within 1.3–1.5) and ×1.30 (columnar/pine); maple/
+  broadleaf near gain 2–3 under-crown scaffold limbs with secondaries.
+  `SCAFFOLD_BARK_TINT = [0.78, 0.76, 0.72]` is exported for darker lower-limb
+  draws. Near coverage stays high (broadleaf 0.958, maple 0.859, conifer 0.949),
+  while the measured lower-crown window fill drops from 0.988 → 0.825
+  (broadleaf) and 0.899 → 0.307 (maple) vs the closed mid shell.
+- **Conifer whorl articulation:** 5–7 boughs per tier (was 6–9), alternating
+  odd-tier radius step `CONIFER_TIER_STEP_K = 0.82` with +0.05 pitch, 3 needle
+  volumes per bough (was 4) and a 40 % thinner inner core
+  (`CONIFER_CORE_OPEN_K = 0.60`), keeping lateral sub-bough twigs; near
+  coverage 0.933–0.994, notch ≤ 0.26.
+- **Dense grass-blade atlas + clumps:** new `ATLAS_GRASS_BLADES = 11` (512²,
+  2×2 tiles = 4 shade bands, ~300 thin arching blades per tile, 58–59 % opaque,
+  binary alpha, RGB-dilated, green-dominant); `grass_clump_mesh(seed)` /
+  `grass_clump_mesh_kind(seed, kind)` emit 12–15 crossed thin blade cards
+  (24–30 tris, inside 18–36), 0.30–0.50 m tall, base y = 0, up-biased normals,
+  blade-atlas UVs; `grass_clump_height`, `grass_clump_tris`, `clump_card_count`;
+  `grass_clump_wind()` (amp 0.085, freq 1.20, height 0.50); `litter_mesh(seed)`
+  (1–3 flat leaf-litter decals, 2–6 tris, 0.010–0.035 m high, broadleaf atlas);
+  `ground_cover_batch_clump(...)` scatters density-masked clumps on flat/sloped
+  ground with the 20-float instance-record format, capped at `GRASS_CLUMPS_MAX
+  = 400` (32,000 B).
+- **Budgets:** 24-seed near tri ranges stay inside 5–9k (max pine 7,964;
+  broadleaf 7,135–7,494); 120-tree mixed 3-LOD batch **144,785 tris** (≤175,000
+  budget; near 62,938 / mid 62,291 / far 19,556), 342,465 verts, 21 groups,
+  **14 draws**; 120 near-only 734,594 tris, 12 draws. Textures: 48,496,640 B
+  (≈ 46.25 MiB) — adds the 1 MiB grass-blade atlas; atlases remain ≤1024².
+- **Frozen compatibility:** `build_tree_v5`, `tree_structure_v5`,
+  `crown_coverage_v5`, `tree_anchor_stats_v5` and `build_v5_full_legacy` /
+  `build_v5_meshes_v5` reproduce the v0.5.1 recipe pinned byte-for-byte by
+  `tests/fixtures/flora_v5_measured.json`; new fixture
+  `flora_v6_measured.json` pins v0.6.0.
+
 ## Contract
 
 Everything lives in `namespace flora` (files `src/flora.blood`,
 `src/textures.blood`, `src/cards.blood`, `src/growth.blood`,
-`src/ground.blood`). Output is metres, +y up, local base at origin
-(ground y = 0). Recipe output is byte-deterministic for `(species, seed, lod)`;
-fixtures pin the v0.5.1 output (and frozen v0.4/v0.3 output). Textures are
-deterministic PNG-encodable RGBA8.
+`src/ground.blood`, `src/wind.blood`). Output is metres, +y up, local base at
+origin (ground y = 0). Recipe output is byte-deterministic for `(species, seed,
+lod)`; fixtures pin the v0.6.0 output and frozen v0.5.1/v0.4/v0.3 output.
+Textures are deterministic PNG-encodable RGBA8.
 
 ### Constants
 
@@ -155,6 +215,7 @@ deterministic PNG-encodable RGBA8.
 | `ATLAS_NONE` | 9 | Sentinel leaf-atlas key for bare trees. |
 | `ATLAS_COUNT` | 9 | Number of leaf/ground atlases (0..8). |
 | `ATLAS_ROCK` | 10 | Standalone 256² opaque rock surface texture (`leaf_atlas(ATLAS_ROCK)`; not mip-blended with grass). |
+| `ATLAS_GRASS_BLADES` | 11 | Dense 512² grass-blade atlas for `grass_clump_mesh` (2×2 tiles, 4 bands, binary alpha, RGB-dilated). |
 | `BARK_BROADLEAF` … `BARK_BARE` | 0..5 | Bark keys (`BARK_MAPLE`, `BARK_CONIFER`, `BARK_PINE`, `BARK_COLUMNAR`, `BARK_BARE`). |
 | `BARK_COUNT` | 6 | Number of bark textures. |
 | `ATLAS_TILE` | 256 | Tile edge in px for every leaf/ground atlas and the rock surface. |
@@ -178,17 +239,68 @@ deterministic PNG-encodable RGBA8.
 - `seed_mix(a: u64, b: u64) -> u64` — `hash_u(a, b, 0x243F6A8885A308D3)`.
 - `hash_unit(a: u64, b: u64, c: u64) -> f64` — u64 hash mapped to `[0, 1)`.
 
+### Wind specs (`src/wind.blood`)
+
+`@derive(Copy) pub struct WindSpec { pub amp: f32, pub freq: f32, pub height: f32, pub dir: [f32; 2] }`
+(gpu3d `Wind`-compatible). Constants: `WIND_DIR_DEFAULT = [1, 0]` (+X,
+normalised), `WIND_AMP_MIN = 0.03`, `WIND_AMP_MAX = 0.10`, `WIND_FREQ_MIN = 0.80`,
+`WIND_FREQ_MAX = 1.25` (rad/s).
+
+- `flora_wind(species) -> WindSpec` — canonical per-species wind:
+  broadleaf `{0.085, 1.00, H_canon, [1,0]}`, conifer `{0.040, 0.85, ...}`,
+  shrub `{0.050, 1.25, ...}`, columnar `{0.040, 0.95, ...}`, maple
+  `{0.090, 1.05, ...}`, pine `{0.050, 0.90, ...}`, bare `{0.030, 0.80, ...}`;
+  `height` equals `tree_params(species, canonical_seed(species)).height`.
+- `flora_wind_seed(species, seed) -> WindSpec` — same amp/freq/dir with
+  `height = tree_params(species, seed).height`; use this for a specific tree so
+  gpu3d's `bend = clamp(local.y / height, 0, 1)^2` reaches 1 at the apex.
+  Unknown species → broadleaf.
+- `grass_clump_wind() -> WindSpec` — `{0.085, 1.20, 0.50, [1,0]}`
+  (`height = GRASS_CLUMP_HEIGHT_MAX`, the tallest clump).
+- `wind_spec_valid(w) -> bool` — mirror of gpu3d `wind_valid`: finite, `amp >= 0`,
+  `freq > 0`, `height > 0`, non-zero finite XZ dir.
+- `wind_bend(height, local_y) -> f32` — `0` at/below base, quadratic ramp,
+  `1` at/above `height`.
+- Recipe: `o.wind = .Some(gpu3d.Wind.new(w.amp, w.freq, w.height, w.dir))` and
+  `ctx.set_time(t)`; gpu3d sways geometry in all six vertex shaders (including
+  shadow and AO depth) and reads the context time. **All v5/v6 tree meshes have
+  their base at local y = 0** (root skirts dip ~0.13–0.22 m below for terrain
+  seating; shrubs' card skirts dip ~0.18 m; pinned in `flora_v6_measured.json`
+  `wind[].mesh_min_y/card_min_y`). Grass clumps have base exactly y = 0.
+
+### Branch visibility probe
+
+`@derive(Copy) pub struct BranchVisibility { species, seed, near_low_fill,
+mid_low_fill, near_low_gap, mid_low_gap, near_coverage, mid_coverage,
+near_limb_end_r, mid_limb_end_r, near_secondaries, mid_secondaries,
+near_bark_tris, mid_bark_tris, near_low_card_frac, mid_low_card_frac,
+near_window_card_frac, mid_window_card_frac }` — `branch_visibility(species,
+seed)` compares near vs mid: `low_fill` from `crown_coverage` (front-view
+silhouette coverage in the lower-crown window band y ∈ [0.355 H, 0.425 H]),
+`*_card_frac` from card-centre heights (<0.46 H / inside the window band),
+limb end radii, secondary counts and bark triangles. v0.6 branch constants:
+`CROWN_BASE_RAISED_FRAC = 0.335`, `LOW_BARE_BASE_FRAC = 0.435`,
+`LOW_SHELL_LIMIT_FRAC = 0.46`, `LOW_SHELL_THIN_K = 0.30`,
+`LOW_WINDOW_BOT_FRAC = 0.355`, `LOW_WINDOW_TOP_FRAC = 0.425`,
+`LOW_WINDOW_OPEN_K = 0.60`, `SCAFFOLD_LIMB_RADIUS_K = 1.40`,
+`SCAFFOLD_BARK_TINT = [0.78, 0.76, 0.72]`, `CONIFER_TIER_STEP_K = 0.82`,
+`CONIFER_CORE_OPEN_K = 0.60`.
+
 ### Textures: leaf atlases (`LeafAtlas`) and ground atlas
 
 `leaf_atlas(kind)` → `LeafAtlas { kind, w, h, tiles_x, tiles_y, rgba }` for
 kinds `ATLAS_BROADLEAF = 0`, `ATLAS_MAPLE = 1`, `ATLAS_CONIFER = 2`,
 `ATLAS_OVATE = 3`, `ATLAS_PINE = 4`, `ATLAS_SHRUB = 5`,
 `ATLAS_BROADLEAF_SPRING = 6`, `ATLAS_MAPLE_SPRING = 7`, `ATLAS_GROUND = 8`
-(`ATLAS_COUNT = 9`, `ATLAS_NONE = 9` sentinel) plus the standalone rock
-surface `ATLAS_ROCK = 10` (256², 1×1 tile, opaque). Dimensions: broadleaf,
+(`ATLAS_COUNT = 9`, `ATLAS_NONE = 9` sentinel), the standalone rock
+surface `ATLAS_ROCK = 10` (256², 1×1 tile, opaque), and the dense grass-blade
+atlas `ATLAS_GRASS_BLADES = 11` (512², 2×2 tiles, 4 shade bands, ~300 thin
+arching blades per tile, 58–59 % opaque, binary alpha, RGB-dilated; kept
+separate from `ATLAS_GROUND` so clump blade mips never mix with tussock tiles).
+Dimensions: broadleaf,
 maple, conifer, broadleaf_spring are 1024² with 4×4 tiles of
-`ATLAS_TILE = 256`; ovate, pine, shrub, maple_spring, ground are 512² with
-2×2 tiles.
+`ATLAS_TILE = 256`; ovate, pine, shrub, maple_spring, ground, grass_blades are
+512² with 2×2 tiles.
 `atlas_dims(kind)` returns `[w, h, tiles_x, tiles_y]`, `leaf_atlas_bytes(kind)`
 the RGBA byte count (`17,825,792` total for the 9 atlases).
 
@@ -225,58 +337,79 @@ export: `leaf_atlas_png(kind)`.
 tileable in both axes (seam probes in tests); `BARK_NORMAL_K = 8.0` scales the
 relief gradient; albedo is modulated by the relief height so normal-map
 lighting reads coherently. PNG export: `bark_png(kind)`, `bark_normal_png(kind)`.
-`texture_memory_total()` = **47,448,064 B ≈ 45.3 MiB** (4×1024² + 5×512² atlases
-= 21 MiB, standalone 256² rock = 0.25 MiB, 6 bark albedo = 12 MiB, 6 bark
-normal = 12 MiB).
+`texture_memory_total()` = **48,496,640 B ≈ 46.25 MiB** (4×1024² + 5×512²
+leaf/ground atlases, 512² grass-blade atlas = 1 MiB, standalone 256² rock =
+0.25 MiB, 6 bark albedo + 6 bark normal maps = 24 MiB). All atlases stay
+≤1024² (no 2048² maps).
 
-### gpu3d v0.12.0 material v2 recipe (named consumer)
+### gpu3d v0.13.x material v3 recipe (named consumer)
 
 1. Upload atlases and bark maps once with mip options:
    `ctx.texture_mip(a.rgba, a.w, a.h, true, false)` for leaf/ground atlases
-   (RGBA8 **sRGB**, clamp), `ctx.texture_mip(b.albedo.rgba, b.w, b.h, true,
-   true)` for bark albedo (sRGB, wrap) and `ctx.texture_mip(n.rgba, n.w, n.h,
-   false, true)` for bark normal maps (**linear**, wrap). Anisotropic mips
+   and `leaf_atlas(ATLAS_GRASS_BLADES)` (RGBA8 **sRGB**, clamp),
+   `ctx.texture_mip(b.albedo.rgba, b.w, b.h, true, true)` for bark albedo
+   (sRGB, wrap) and `ctx.texture_mip(n.rgba, n.w, n.h, false, true)` for bark
+   normal maps (**linear**, wrap). Anisotropic mips
    (`TextureOpts`, e.g. `MipMode.linear` via `texture_opts`) keep cutout edges
-   crisp at oblique angles.
+   crisp at oblique angles. `ATLAS_ROCK` (opaque 256²) uses the same sRGB path.
 2. Bark material (opaque lit mesh):
    ```blood
-   let m = flora.flora_material(sp)             // translucency 0 for bark
+   let m = flora.flora_material(sp)             // translucency 0 for bark draws
    let o = gpu3d.MeshOpts.default()
    o.albedo = .Some(bark_albedo_tex)            // sRGB
    o.normal_texture = .Some(bark_normal_tex)    // linear
-   o.normal_strength = 1.0                      // m.bark/... normal_strength
+   o.normal_strength = 1.0                      // m.normal_strength
    o.roughness = 0.90–0.94
    o.specular = 0.04–0.06
    o.env_reflect = 0.01–0.02
    o.translucency = 0.0
+   o.backlight_floor = 0.0                      // bark never gets the foliage floor
+   o.wind = .Some(gpu3d.Wind.new(w.amp, w.freq, w.height, w.dir)) // flora_wind_seed(sp, seed)
    o.cull_back = true
    ```
+   For lower scaffold limbs a renderer may tint with `flora.SCAFFOLD_BARK_TINT`.
 3. Foliage cutout material (cards):
    ```blood
+   let w = flora.flora_wind_seed(sp, seed)      // height == this tree's mesh height
    o.albedo = .Some(leaf_atlas_tex)             // sRGB RGBA
    o.alpha_test = true
    o.alpha_cutoff = 0.5                         // binary cutout
    o.alpha_to_coverage = true                   // 4× MSAA ordered A2C softens edges
    o.double_sided = true                        // back-face normal flip
    o.translucency = m.translucency              // 0.22 broadleaf/maple, 0.20 shrub/columnar, 0.12 conifer, 0.14 pine
+   o.backlight_floor = m.backlight_floor        // 0.35 leafy / 0.30 conifer+pine / 0 bare (gpu3d v0.13)
    o.roughness = m.roughness
    o.specular = m.specular
    o.env_reflect = m.env_reflect
    o.tint = [1, 1, 1]                           // shade is baked into the atlas tiles
+   o.wind = .Some(gpu3d.Wind.new(w.amp, w.freq, w.height, w.dir))
    ```
+   Call `ctx.set_time(t)` once per frame; gpu3d validates wind and applies the
+   same sway in shadow/AO depth passes so shadows stay attached.
    `flora_backlit` recipe: with the sun behind the canopy, transmitted light is
-   `albedo * max(dot(-N_world, L_world), 0) * translucency` scaled by
-   `shadow_vis`; direct wrapped diffuse is
-   `albedo * max((ndl + 0.5*t) / (1 + 0.5*t), 0) * sun * shadow_vis`. The
-   energy rule `backlit_peak(species, brightest_texel_albedo_linear)` with
-   `BACKLIT_SUN = [1.00, 0.96, 0.86]` stays ≤ `BACKLIT_LIMIT_SRGB` (245/255)
-   for every species (tested). Note gpu3d multiplies the back term by the
-   shadow-map visibility (see `docs/known-issues.md` KI-16: dense crowns
-   self-shadow, so backlit glow reads strongest on unshadowed rim leaves or
-   with `receive_shadow = false` on foliage for a translucent test render).
-4. Draw bark meshes first, then cards; shadows: same opts + `cast_shadow =
+   `albedo * max(dot(-N_world, L_world), 0) * translucency * max(sun_vis, backlight_floor)`
+   (v0.13 floor keeps a warm minimum transmission in shadowed leaves; the v0.5
+   rule was shadow-gated `sun_vis` only), direct wrapped diffuse is
+   `albedo * max((ndl + 0.5*t) / (1 + 0.5*t), 0) * sun * sun_vis`. `foliage_backlit`
+   / `foliage_backlit_vis` and `backlit_peak` / `backlit_floor_peak` in flora
+   implement and test this rule. The energy rule `backlit_peak(species,
+   brightest_texel_albedo_linear)` with `BACKLIT_SUN = [1.00, 0.96, 0.86]` stays
+   ≤ `BACKLIT_LIMIT_SRGB` (245/255) for every species; the added floor peak is
+   strictly below the unshadowed peak (warm R > B). See `docs/known-issues.md`
+   KI-16/KI-26 for shadow-map self-shadowing limits.
+4. **gpu3d v0.13 extras (optional):** `orm_texture` expects a linear RGBA map
+   (R AO ambient+hemi, G roughness multiply, B metalness add) — flora ships
+   albedo/normal only, so an app supplies or bakes its own ORM and binds it via
+   `o.orm_texture = .Some(orm_tex)`; `detail_texture` + `detail_scale` +
+   `detail_world_uv` add a luma/normal detail overlay (slot 9) e.g. a ground
+   detail tile; `aerial` adds inexpensive aerial perspective for forest depth;
+   env reflections use `GpuContext.set_env` or the six-face `EnvAtlas` /
+   `EnvFaceSet` API (`capture_env_faces` / `set_env_faces`); `Ao.full_res =
+   true` (radius ~0.5, bias 0.01–0.02, strength ~0.35) adds contact shadows
+   for trunks/grass at ~0.8 ms GPU.
+5. Draw bark meshes first, then cards; shadows: same opts + `cast_shadow =
    true` into `ShadowMap.draw_mesh`, `receive_shadow = true` on receivers.
-5. **Instancing** (gpu3d v0.12.0 `InstanceBatch` +
+6. **Instancing** (gpu3d v0.13 `InstanceBatch` +
    `draw_mesh_instanced`): feed 20-float records straight to
    `ctx.instance_batch(records)`; every record is column-major Mat4 + linear
    tint RGB + `uv_flip`. Two paths:
@@ -288,11 +421,19 @@ normal = 12 MiB).
      `export_instance_records(ti, SPECIES_BARE, lod)` ×
      `canonical_tree(SPECIES_BARE, lod).bark` for bare skeletons — 14 draws for
      a 120-tree mixed 3-LOD list (6 atlases + 5 trunk bark kinds + 3 bare LODs).
-6. `TreeParts.slots` is empty in v5; far LOD now draws bark trunk + big cluster
+     Card sprites and trunk prisms are shared meshes: their local height is not
+     the per-instance tree height, so apply `MeshOpts.wind` on direct canonical
+     meshes (or set a representative sprite/prism height) — see KI-26.
+7. `TreeParts.slots` is empty in v5; far LOD now draws bark trunk + big cluster
    cards (`TreeParts.bark` / `.cards`), so no tint-only slots. Legacy v0.3
    slot geometry remains via `build_tree_legacy`.
-7. `TreeDrawSpec` / `textures_for(species)` names the leaf atlas and bark kind
+8. `TreeDrawSpec` / `textures_for(species)` names the leaf atlas and bark kind
    (with normal map) a renderer needs; `card_shades == 0` means bark only.
+   Ground-cover draws: `grass_clump_mesh` / `grass_clump_mesh_kind` with
+   `leaf_atlas(ATLAS_GRASS_BLADES)`, cutout + `double_sided`, `wind =
+   grass_clump_wind()`, `backlight_floor = flora_material(SHRUB).backlight_floor`;
+   `litter_mesh` with `ATLAS_BROADLEAF`, cutout + double-sided, cast_shadow
+   false.
 
 ### TreeDrawSpec / cards
 
@@ -457,49 +598,84 @@ TreeParams }` — `slots` has length `SLOT_COUNT` for legacy/v4 builds and is em
 
 ### Anchor stats and crown coverage
 
-`tree_anchor_stats(species, seed)` (= `tree_anchor_stats_v5`) re-runs the v5
-near recipe with anchor tracking → `AnchorStats { clusters, branch_points,
-max_dist, stray }`; a cluster is a stray if its nearest branch/twig anchor is
-further than 0.45 × `crown_r`. 24-seed fixture window: stray == 0 for 6 of 7
-species and 2 total for columnar (out of >3,400 clusters); `max_dist / crown_r`
-≤ 0.459 across species.
+`tree_anchor_stats(species, seed)` (= v5 recipe) and
+`tree_anchor_stats_v5(species, seed)` (frozen) re-run the near recipe with
+anchor tracking → `AnchorStats { clusters, branch_points, max_dist, stray }`;
+a cluster is a stray if its nearest branch/twig anchor is further than 0.45 ×
+`crown_r`. 24-seed fixture window: **stray == 0 for every species** and
+`max_dist / crown_r` ≤ 0.44 across species (v0.6 pins v6 stats in
+`flora_v6_measured.json`).
 
 `crown_coverage(species, seed, lod)` → `CrownCoverage { species, seed, lod,
 front, side, diag, min_view, mean_view, bbox_front, crown_px, hit_px,
 notch_mean, notch_max, compactness, aspect, trunk_visible_front,
-trunk_visible_side }`: an orthographic software raster probe (64×88 grid,
-alpha cutoff `COVERAGE_ALPHA_CUTOFF = 128`, `COVERAGE_VIEWS = 3` horizontal
-views at front +z, side +x, 45° diagonal) measuring what fraction of the
-projected **form-aware** crown-envelope silhouette is covered by cutout leaf
-cards, plus v0.5.1 coherence metrics: `notch_mean` / `notch_max` (largest
-interior empty horizontal gap between leaf hits per crown-body row — rows
-with crown `t ∈ [0.12, 0.86]` and ≥8 grid cells wide — divided by row
-silhouette width; mean over rows and worst row), `compactness` (front
-silhouette pixels / silhouette bbox area), `aspect` (front foliage hit bbox
-width / height), and `trunk_visible_front/side` (lowest foliage height within
-`1.6·trunk_r + 0.12 m` of the trunk axis / tree height — the clear bole; 1.0
-when the axis is unblocked). Fixture values for seeds `101 + 57*species`:
+trunk_visible_side, low_fill }`: an orthographic software raster probe (64×88
+grid, alpha cutoff `COVERAGE_ALPHA_CUTOFF = 128`, `COVERAGE_VIEWS = 3`
+horizontal views at front +z, side +x, 45° diagonal) measuring what fraction of
+the projected **form-aware** crown-envelope silhouette is covered by cutout
+leaf cards, plus coherence metrics: `notch_mean` / `notch_max` (largest
+interior empty horizontal gap between leaf hits per crown-body row — v6 rows
+with crown `t ∈ [0.28, 0.86]` above the bare scaffold window, frozen v5 rows
+`t ∈ [0.12, 0.86]` — ≥8 grid cells wide, divided by row silhouette width; mean
+over rows and worst row), `compactness` (front silhouette pixels / silhouette
+bbox area), `aspect` (front foliage hit bbox width / height),
+`trunk_visible_front/side` (lowest foliage height within `1.6·trunk_r + 0.12 m`
+of the trunk axis / tree height — the clear bole; 1.0 when the axis is
+unblocked), and **`low_fill`** (front-view silhouette coverage in the lower
+crown window band y ∈ [0.355 H, 0.425 H]; 0 for bare/pine with no silhouette
+there). `crown_coverage_v5` keeps the frozen v0.5.1 probe. Fixture values for
+seeds `101 + 57*species` (v0.6):
 
-| Species | Near mean / min | Mid mean / min | Far mean / min | Near bbox | Notch mean / max | Compact | Aspect | Trunk front / side |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| broadleaf | 1.000 / 1.000 | 1.000 / 1.000 | 0.985 / 0.981 | 1.000 | 0.000 / 0.000 | 0.754 | 1.181 | 0.298 / 0.298 |
-| conifer | 0.931 / 0.923 | 0.838 / 0.827 | 0.652 / 0.592 | 0.878 | 0.014 / 0.120 | 0.577 | 0.509 | 0.123 / 0.123 |
-| shrub | 0.910 / 0.900 | 0.857 / 0.855 | 0.746 / 0.735 | 0.880 | 0.009 / 0.143 | 0.789 | 1.466 | 0.064 / 0.041 |
-| columnar | 0.967 / 0.962 | 0.937 / 0.929 | 0.717 / 0.698 | 0.940 | 0.004 / 0.061 | 0.794 | 0.434 | 0.287 / 0.287 |
-| maple | 0.975 / 0.974 | 0.926 / 0.922 | 0.677 / 0.628 | 0.919 | 0.006 / 0.054 | 0.759 | 1.076 | 0.298 / 0.298 |
-| pine | 0.990 / 0.990 | 0.970 / 0.967 | 0.825 / 0.799 | 0.934 | 0.002 / 0.030 | 0.894 | 1.398 | 0.603 / 0.614 |
+| Species | Near mean / min | Mid mean / min | Far mean / min | Near bbox | Notch mean / max | Compact | Aspect | Trunk front / side | Near low_fill | Mid low_fill |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| broadleaf | 0.958 / 0.956 | 0.976 / 0.975 | 0.930 / 0.922 | 0.955 | 0.000 / 0.000 | 0.754 | 1.285 | 0.345 / 0.357 | 0.825 | 0.988 |
+| conifer | 0.949 / 0.942 | 0.834 / 0.827 | 0.652 / 0.592 | 0.900 | 0.009 / 0.125 | 0.577 | 0.509 | 0.123 / 0.123 | 0.978 | 0.891 |
+| shrub | 0.910 / 0.900 | 0.857 / 0.855 | 0.746 / 0.735 | 0.880 | 0.004 / 0.030 | 0.789 | 1.466 | 0.064 / 0.041 | 0.980 | 0.992 |
+| columnar | 0.912 / 0.904 | 0.884 / 0.877 | 0.692 / 0.673 | 0.876 | 0.006 / 0.067 | 0.794 | 0.452 | 0.345 / 0.345 | 0.982 | 0.959 |
+| maple | 0.859 / 0.858 | 0.881 / 0.876 | 0.655 / 0.611 | 0.811 | 0.003 / 0.050 | 0.759 | 1.237 | 0.369 / 0.369 | 0.307 | 0.899 |
+| pine | 0.990 / 0.990 | 0.970 / 0.967 | 0.825 / 0.799 | 0.934 | 0.003 / 0.030 | 0.894 | 1.398 | 0.603 / 0.614 | 0.000 | 0.000 |
 
-Aggregate near mean 0.964, mid 0.921 (test gates: per-species near ≥ 0.80,
-mid ≥ 0.75; broadleaf near ≥ 0.95, conifer ≥ 0.90; notch mean ≤ 0.18, notch
-max ≤ 0.22 on fixture seeds; broadleaf compactness ≥ 0.62; trunk visible ≥
-0.28 H for broadleaf/maple/columnar/pine in front and side views; aspect
-inside species windows). Bare returns zeros. A 12-seed sweep test also gates
-near mean ≥ 0.82 (min-seed ≥ 0.78), mid mean ≥ 0.75 (min-seed ≥ 0.70), notch
-limits (pine/maple/broadleaf ≤ 0.15, conifer/columnar ≤ 0.22, multi-stem shrub
-≤ 0.40 for the natural V-gap between stems), compactness ≥ 0.62 broadleaf,
-trunk ≥ 0.28 H, and species aspect windows; 24-seed tree-bounds aspect
-averages remain broadleaf ≈0.64, conifer ≈0.53, shrub ≈1.35, columnar ≈0.43,
-maple ≈0.91, pine ≈0.62, bare ≈0.53.
+Aggregate near mean 0.930, mid 0.900 (test gates: per-species near ≥ 0.80,
+mid ≥ 0.75; broadleaf near ≥ 0.90; conifer ≥ 0.90; notch mean ≤ 0.10, notch
+max ≤ 0.22 on fixture seeds (conifer sweep ≤ 0.26 for whorl separation);
+broadleaf compactness ≥ 0.62 (sweep ≥ 0.62); trunk visible ≥ 0.28 H for
+broadleaf/maple/columnar/pine in front and side views; aspect inside species
+windows). Bare returns zeros. A 12-seed sweep test also gates near mean ≥ 0.82
+(min-seed ≥ 0.78), mid mean ≥ 0.75 (min-seed ≥ 0.70), notch limits
+(pine/maple/broadleaf ≤ 0.15, conifer/columnar ≤ 0.22, conifer sweep ≤ 0.26,
+multi-stem shrub ≤ 0.40), compactness ≥ 0.50, trunk ≥ 0.28 H, and species
+aspect windows (v0.6 broadleaf/maple crown bbox aspect ≤ 1.70). `branch_visibility`
+probes the near/mid difference: broadleaf near low_fill 0.825 vs mid 0.988,
+maple 0.307 vs 0.899; near window card-centre fraction 0.0004 (broadleaf) / 0
+(maple) vs mid 0.030 / 0.135; near limb radius ×1.4 vs mid.
+
+### Ground cover: grass clumps, litter, tufts and rocks
+
+- `@derive(Copy) pub struct ClumpMesh { mesh: MeshBuf, seed: u64, atlas: u64,
+  kind: u64, cards: u64, height: f64 }`; `clump_card_count(seed) =
+  12 + hash%4`; `grass_clump_height(seed, kind)` (kind 0 meadow 0.32–0.48,
+  1 dry/straw 0.34–0.48, 2 short turf 0.30–0.40; all within 0.30–0.50);
+  `grass_clump_tris(seed) = 2 × cards` (24–30, inside 18–36);
+  `grass_clump_mesh(seed)` (meadow) / `grass_clump_mesh_kind(seed, kind)` —
+  12–15 crossed thin blade cards, 2 tris each, base y = 0, up-biased normals
+  (`~0.98`), `ATLAS_GRASS_BLADES` tiles, golden-angle card placement, top
+  sheared outward/biassed per card. Constants: `GRASS_CLUMP_CARDS_MIN/MAX =
+  12/15`, `GRASS_CLUMP_HEIGHT_MIN/MAX = 0.30/0.50`, `GRASS_CLUMP_TRIS_MIN/MAX =
+  18/36`, `GRASS_CLUMP_VARIANTS = 3`, `GRASS_CLUMPS_MAX = 400`.
+- `@derive(Copy) pub struct LitterMesh { mesh: MeshBuf, seed: u64, atlas: u64,
+  tris: u64 }`; `litter_mesh(seed)` — 1–3 flat quads (2–6 tris, `litter_tris`),
+  y 0.010–0.035 m, slight tilt, up-biased normals, random `ATLAS_BROADLEAF`
+  tiles, double-sided cutout use (leaf-litter decals).
+- `@derive(Copy) pub struct ClumpCover { records: Vec<f32>, count: u64,
+  max_clumps: u64, tris_per_clump: u64 }`; `ground_cover_batch_clump(seed, x0,
+  z0, width, depth, density, y0, slope_x, slope_z, scale_lo, scale_hi)` —
+  jittered 1.15 m cells gated by `density × ground_density_at` mask, y from
+  `y0 + slope_x*(x-x0) + slope_z*(z-z0)`, 20-float instance records
+  (column-major translate·rotate_y·scale + linear tint + uv_flip), capped at
+  400 clumps (32,000 B). `tris_per_clump = 24`. Seed-77 20×20 m at density 0.6
+  → 117 clumps / 9,360 B; 100×100 at density 1 → 400 clumps / 32,000 B.
+- Existing `grass_tuft_mesh(seed)` (6 tris), `rock_mesh(seed)` (110 tris,
+  `ATLAS_ROCK`) and `ground_cover_batch(...)` stay unchanged.
 
 ### FoliageBatch (v4 batching)
 
@@ -541,36 +717,39 @@ pub far_count, pub near_tris, pub far_tris, pub mid_count, pub mid_tris: u64 }`
 `dist <= mid_dist`, else `Some(LOD_FAR)` when `dist <= far_dist`, else `None`.
 NaN → `None`; negative distances are near.
 
-### Budgets and measured counts (v5)
+### Budgets and measured counts (v6)
 
 24-seed window (`seed = 1000 + i*37 + species*11`, i = 0..24), pinned in
-`tests/fixtures/flora_v5_measured.json`:
+`tests/fixtures/flora_v6_measured.json` (v0.5.1 numbers stay pinned in
+`flora_v5_measured.json` via the frozen v5 recipe):
 
 | Species | Near 24-seed | Near budget | Mid 24-seed | Mid budget | Far tris | Far budget |
 | --- | --- | --- | --- | --- | --- | --- |
-| broadleaf (0) | 7,106–7,404 | 5,000–9,000 | 2,433–2,483 | 1,500–3,000 | 268 | 150–400 |
-| conifer (1) | 7,596–8,006 | 5,000–9,000 | 2,504–2,632 | 1,500–3,000 | 308 | 150–400 |
+| broadleaf (0) | 7,135–7,494 | 5,000–9,000 | 2,433–2,483 | 1,500–3,000 | 268 | 150–400 |
+| conifer (1) | 7,410–7,738 | 5,000–9,000 | 2,480–2,626 | 1,500–3,000 | 308 | 150–400 |
 | shrub (2) | 4,264–4,368 | 3,900–5,000 | 1,584–1,622 | 1,500–2,000 | 192 | 150–400 |
-| columnar (3) | 7,366–7,500 | 5,000–9,000 | 2,454–2,504 | 1,500–3,000 | 268 | 150–400 |
-| maple (4) | 7,294–7,544 | 5,000–9,000 | 2,447–2,483 | 1,500–3,000 | 268 | 150–400 |
+| columnar (3) | 7,364–7,500 | 5,000–9,000 | 2,454–2,504 | 1,500–3,000 | 268 | 150–400 |
+| maple (4) | 7,369–7,656 | 5,000–9,000 | 2,447–2,483 | 1,500–3,000 | 268 | 150–400 |
 | pine (5) | 7,498–7,964 | 5,000–9,000 | 2,502–2,584 | 1,500–3,000 | 316 | 150–400 |
 | bare (6) | 782–1,582 | 700–2,000 | 238–314 | 200–350 | 88 | 60–120 |
 
 - **120-tree mixed 3-LOD batch** (`TreeInstances`: 10 near, 30 mid, 80 far
-  across 7 species): **145,209 tris** (near 63,042 / mid 62,611 / far 19,556),
-  343,729 verts, 21 (species, LOD) groups → **14 instanced draws** with the
+  across 7 species): **144,785 tris** (near 62,938 / mid 62,291 / far 19,556),
+  342,465 verts, 21 (species, LOD) groups → **14 instanced draws** with the
   cluster path (6 card atlases + 5 trunk bark kinds + 3 bare LOD skeletons;
-  target ≤ 12–20; v0.4 was 32 merged groups).
-- 120 near-only: 736,344 tris, 12 draws (6 card atlases + 5 trunk bark kinds
+  target ≤ 12–20; budget ≤ 175,000 tris).
+- 120 near-only: 734,594 tris, 12 draws (6 card atlases + 5 trunk bark kinds
   + 1 bare near skeleton; all 7 species at LOD_NEAR).
-- Texture memory: 45.3 MiB total (see bark section); all textures generated
-  deterministically from code.
-- Crown coverage numbers above; budgets pinned in tests ± this table.
+- Texture memory: 48,496,640 B ≈ 46.25 MiB total (v0.5.1 45.3 MiB + 1 MiB
+  grass-blade atlas); all atlases ≤ 1024², generated deterministically.
+- Crown coverage / branch probes above; budgets pinned in tests ± this table.
 - Ground cover: `grass_tuft_mesh` 6 tris (3 crossed blade cards, 0.34–0.50 m
-  wide × 0.35–0.50 m tall), `rock_mesh` 110 tris (standalone `ATLAS_ROCK`),
-  `ground_cover_batch` records = count × 20 floats; 500 tufts = 3,000 tris
-  via one instanced draw (`GroundCover.tris_per_tuft = 6`,
-  `tris_per_rock = 110`). Seed-77 sample: 216 tufts, 15 rocks.
+  wide × 0.35–0.50 m tall), `grass_clump_mesh` 24–30 tris (12–15 blade cards,
+  0.30–0.50 m tall), `litter_mesh` 2–6 tris, `rock_mesh` 110 tris (standalone
+  `ATLAS_ROCK`), `ground_cover_batch` records = count × 20 floats; 500 tufts =
+  3,000 tris via one instanced draw (`GroundCover.tris_per_tuft = 6`,
+  `tris_per_rock = 110`). Seed-77 sample: 216 tufts, 15 rocks; 400 clumps =
+  9,600 tris max (at 24 tris each) / 32,000 B records.
 
 ### Guarantees
 
@@ -590,23 +769,38 @@ NaN → `None`; negative distances are near.
   ridges. All PNG fixtures match library output by SHA-256.
 - **No NaN on normal inputs.** Unknown species/kinds/LODs, out-of-range
   slots/bands/tiles and empty buffers have documented safe behaviour.
-- **Budgets.** Per-species near/mid/far budgets as tabled; far 36–50 tris;
-  120-tree mixed v4 batch 71,439 tris ≤ 150,000.
-- **Anchored cards.** `tree_anchor_stats` reports `stray == 0` on 128-seed
-  sweeps for all species; bare has zero clusters. Card centres are clamped
-  above `0.70 * card_size` so cards do not dip deep below ground; trees near
-  min_y −0.15 to −0.22 m (roots), far ≥ −0.08.
+- **Budgets.** Per-species near/mid/far budgets as tabled (v6 120-tree mixed
+  batch 144,785 tris ≤ 175,000; near-only 734,594); far 36–50 tris;
+  grass clump 24–30 tris, 0.30–0.50 m, base exactly y = 0; scatter ≤ 400
+  clumps = 32,000 B records.
+- **Anchored cards.** `tree_anchor_stats` reports `stray == 0` on 24-seed
+  sweeps for all species (and 128-seed sweeps for the frozen v5 recipe); bare
+  has zero clusters. Card centres are clamped above `0.70 * card_size` so cards
+  do not dip deep below ground; trees near min_y −0.13 to −0.22 m (roots), far
+  ≥ −0.11; grass clump min_y = 0; litter y 0.010–0.035.
+- **Wind specs.** `flora_wind`, `flora_wind_seed`, `grass_clump_wind` all valid;
+  tree height equals `tree_params.height`; `wind_bend` 0 at base, 1 at top;
+  invalid specs rejected; base-at-y=0 bounds pinned across 7 species × 3 LODs.
+- **Back-light floor.** `flora_material(...).backlight_floor` set per species
+  (0.35/0.30/0); shadowed warm transmission positive, R > B; floor peak <
+  unshadowed peak; worst-case backlit peak ≤ 245/255 sRGB for all species.
+- **Branch visibility.** Broadleaf/maple near lower-crown window fill < mid by
+  > 0.15; near window card fraction < 30 % of mid; near limb radius > 1.2× mid;
+  near coverage ≥ 0.80 for every species (broadleaf/conifer ≥ 0.90); exposed
+  trunk 0.32–0.46 H for broadleaf/maple/columnar.
 
 ## Non-goals
 
 - No rendering, GPU, shader or Metal code (the named consumer is gpu3d
-  v0.10.0; flora stays pure and returns buffers + RGBA8 textures).
-- No world placement/scatter, collision avoidance, wind/animation, growth
-  simulation or species ecology.
+  v0.13.x; flora stays pure and returns buffers + RGBA8 textures + wind specs).
+- No world placement/collision avoidance, growth simulation, species ecology,
+  or per-frame animation state (wind is a parameter spec + CPU bend helper;
+  gpu3d runs the vertex-shader sway).
 - No alpha-to-coverage / mipmap generation / texture compression (renderer
-  side); cutout is binary alpha at `alpha_cutoff`.
-- No guarantee that future recipe tweaks preserve v0.4.0 byte output; the
-  fixtures pin this version only.
+  side); cutout is binary alpha at `alpha_cutoff`. No 2048² atlases, no flower
+  meshes, no ORM textures (app-supplied; flora ships albedo/normal only).
+- No guarantee that future recipe tweaks preserve v0.5.1 or v0.4.0 byte output;
+  fixtures pin the frozen recipes of those versions only.
 
 ## Named second consumers
 
@@ -620,20 +814,27 @@ needing procedural vegetation:
   leaf atlases and bark albedo+normal maps once, feed
   `export_card_records` / `export_trunk_records` into
   `GpuContext.instance_batch` and draw with `draw_mesh_instanced` (14 draws
-  for 120 mixed trees), and scatter `grass_tuft_mesh` / `rock_mesh` records
-  with `ground_cover_batch` over terrain height/slope callbacks (add height
-  per cell or reuse the flat/sloped records).
+  for 120 mixed trees), attach `flora_wind_seed` via `MeshOpts.wind` on direct
+  trees (or representative heights on shared sprites), apply
+  `flora_material(species).backlight_floor`, and scatter
+  `grass_clump_mesh` / `litter_mesh` / `grass_tuft_mesh` / `rock_mesh` records
+  with `ground_cover_batch_clump` / `ground_cover_batch` over terrain
+  height/slope callbacks (reuse the flat/sloped records or add height per
+  cell).
 - **Landscape visualizations**: use `build_tree` near/mid for hero trees and
   far for mid-distance bands, `flora_material(species)` for calibrated
-  translucency/roughness/specular/env_reflect with `BACKLIT_SUN` documented
-  for low-sun scenes, and `bark_set(kind)` textures with `normal_texture` +
+  translucency/roughness/specular/env_reflect/backlight_floor with
+  `BACKLIT_SUN` documented for low-sun scenes, `flora_wind_seed` with
+  `GpuContext.set_time`, and `bark_set(kind)` textures with `normal_texture` +
   `normal_strength = 1.0`.
-- **Reference harnesses (this workspace)**: the v0.5.1 scratch review
-  renderer (`~/.hermes/cache/scratch/flora-v5-probe/ws/plasma/flora5test`,
-  gpu3d v0.12.0 `GpuContext` + PostChain + ShadowMap) exercises tank/ground
-  meshes, material v2, A2C and instancing; the earlier v0.4 scratch rig
-  (`~/.hermes/cache/scratch/wave8-flora-v4`) and the Skies Above ground-pass
-  are earlier consumers of the same generic pattern. `flora` contains no
+- **Reference harnesses (this workspace)**: the v0.6 scratch review renderer
+  (`~/.hermes/cache/scratch/flora-v6-probe/ws/plasma/flora6test`, gpu3d
+  v0.13.1 `GpuContext` + PostChain + ShadowMap + wind + backlight_floor) renders
+  `tree_closeup_day.png`, `wind_t0.png`/`wind_t15.png` (`ctx.set_time(0/1.5)`),
+  `backlit_sunset.png`, `grass_closeup.png`, `species_lineup.png`,
+  `forest_day.png` (plus conifer/bark/ground diagnostics) under
+  `~/.hermes/cache/scratch/flora-v6-probe/out/`; the earlier v0.5.1 rig
+  (`flora-v5-probe`) used gpu3d v0.12.0 material v2. `flora` contains no
   sky/app vocabulary.
 
 ## Example
@@ -675,68 +876,103 @@ let lod = flora.lod_for_distance(35.0, 20.0, 45.0, 90.0) // .Some(flora.LOD_MID)
 ## Testing
 
 `blood check .` then `BLOOD_NO_VERDICT_CACHE=1 blood test .` (from the repo
-root): **47 tests** (44 from v0.5.0 updated + 3 new v0.5.1 tests: crown variants &
-conifer tier rings, leaf-spray luma/palette/spring flush, 12-seed crown
-coherence sweep) cover:
+root): **53 tests** (47 from v0.5.1 updated + 6 new v0.6 tests: wind specs &
+base-at-y=0 bounds, backlight floor & peak rule, branch visibility/coverage,
+grass blade atlas + clump/litter geometry, clump scatter & 400-cap, and the v6
+measured fixtures) cover:
 rng/hash/params/species presets; atlas generation, dimensions, padding,
-dilation/no-black-halo, band contrast, spring variants, ground atlas rooms;
-bark albedo+normal probes (512×1024, luma range, periodic seams, normal
-mean/nz/std/rms_xy, PNG accessors) and committed PNG fixture hashes/TSV
-tables; card UV/tile bounds, band shading, outward normals; topology, winding,
-bounds, LOD family; growth skeleton levels, taper and archetype aspects;
-crown coverage probes (3 views, near/mid/far thresholds + aggregate); crown
-envelope helpers; material calibration + backlit energy rule; instancing
+dilation/no-black-halo, band contrast, spring variants, ground atlas rooms,
+grass-blade atlas density/binary alpha/dilation; bark albedo+normal probes
+(512×1024, luma range, periodic seams, normal mean/nz/std/rms_xy, PNG
+accessors) and committed PNG fixture hashes/TSV tables; card UV/tile bounds,
+band shading, outward normals; topology, winding, bounds, LOD family; growth
+skeleton levels, taper and archetype aspects; crown coverage probes (3 views,
+near/mid/far thresholds + aggregate, low_fill window); crown envelope helpers;
+material calibration + backlit energy rule + backlight floor; instancing
 records (matrix semantics, tint, uv_flip, group export, ≤ 20 draw plan, card/
-trunk/bare record expansion); trunk/sprite meshes; ground meshes/UVs; scatter
-records (determinism, density mask, flat/sloped plane height); frozen v0.3
-and v0.4 fixtures (via `build_tree_legacy`/`build_tree_v4`) and v0.5.1
-measured fixtures (`tests/fixtures/flora_v5_measured.json`, including notch /
-compactness / aspect / trunk-visible coverage fields, `atlas_color` luma/
-saturation/hue stats and the 6-tri tuft sample).
+trunk/bare record expansion); trunk/sprite meshes; ground meshes/UVs; grass
+clump cards/tris/height/normals/wind base; litter decals; clump scatter
+(density mask, slope height, 400 cap/32 KB records, determinism); frozen v0.3,
+v0.4 and v0.5.1 fixtures (`build_tree_legacy`/`build_tree_v4`/`build_tree_v5`,
+`flora_v5_measured.json` unchanged) and the v0.6 measured fixture
+(`tests/fixtures/flora_v6_measured.json`: geometry/species stats, coverage &
+branch probes, wind, materials, grass atlas/clumps/scatter/litter, batch120,
+anchors).
 
 ## Limits (see `docs/known-issues.md`)
 
 Card-based foliage remains cards: at hero closeup individual cards read as
 flat textured quads, crossed pairs/triples show planar facets, and leaf
-atlases are painterly 2D sprites rather than geometry. v0.5.1 fixes the v0.5.0
-FAIL review's structural causes (single-envelope crowns via `crown_form` +
-form-aware lattice fill, visible bole/scaffold/root flare, twig-spray cards in
-a calm desaturated olive palette, full conical conifer tier rings, calibrated
-translucency with rendered backlit peak 241 ≤ 245, standalone rock texture + 3
-crossed blade-card grass tufts of 6 tris) and the v0.5.1 scratch review scores
-climb to: broadleaf closeup **3/5** (coherent oval crown, visible trunk/flare,
-readable twig sprays, muted olive palette; branch scaffold still mostly hidden,
-short trunk, weak contact shadow, ragged card silhouette); conifer closeup
-**3/5** (full conical mass, complete to the leader, muted palette; tiers still
-read clumped rather than crisp whorled layers, slight right-heavy lower bough,
-trunk visible only at the base, speckled/aliased needle grain); species lineup
-**~3.4–3.5/5** (broadleaf 4, pine 4 after smaller needle cards + open core,
-conifer 4, columnar 3.5, maple 3.5, bare 3.5; shrub 2.5 still a speckled moss
-ball); bark closeup **3/5** (muted olive-brown, no orange-red; conifer/pine
-bark still blotchy, columnar shows horizontal banding); forest **2.5/5** (solid
-hero crowns with visible trunks, muted palette, no lollipop pads; flat pastel
-ground, sparse/repetitive scatter, understory tufts small); backlit sunset
-**2/5** (numeric peak 241,209,175, zero clipped px — warm and within the
-245/255 limit — but visually still reads as pale patchy glow rather than a
-warm rim, see KI-16/KI-21); ground cover **2.5/5** (tufts read as tapered
-grass tussocks in the debug sheet, 4/5 stylized / 3.5 natural; in-scene still
-shows dark dense backs from foreground crossed cards and sparse polka-dot
-scatter; flat untextured place-holder ground; rocks faceted low-poly).
+atlases are painterly 2D sprites rather than geometry. v0.6.0 adds per-species
+wind specs, the back-light floor, visible near-LOD branch scaffolds, conifer
+whorl articulation, a dense grass-blade atlas with 12–15-card clumps + leaf
+litter, and keeps texture set at 46.25 MiB with atlases ≤ 1024².
 
-Numeric gates all pass: near coverage 0.91–1.00 (mean across species),
-mid 0.84–1.00, notch means ≤ 0.014 (fixture seeds; shrub multi-stem worst body
-row 0.36 on one of 12 sweep seeds), broadleaf compactness 0.75, trunk visible
-0.287–0.61 H, atlas luma window 0.854–1.138 × mean, saturation 0.286–0.335,
-hue 85–100°, batch120 145,209 tris ≤ 150k, 14 draws ≤ 20, texture set 45.3
-MiB.
+Honest v0.6 scratch review verdicts (gpu3d v0.13.1 wind + backlight_floor +
+set_env; `~/.hermes/cache/scratch/flora-v6-probe/out/`; two vision rounds):
 
-Remaining friction: gpu3d material v2 gates transmitted back-light by the
-shadow map, so dense crowns self-shadow even on the shadow-free probe;
-grass cards still read as crossed planes at grazing angles and thin blades
-collapse toward dense cores at coarse mips (A2C helps but does not eliminate);
-far LOD remains large cluster cards (no tint silhouette, no hysteresis);
-the frozen v0.4 recipe shares `tree_params` so it keeps the original lean/flare
-spec while v5 applies the 4° lean cap and flare 1.55–1.70 in its own builders;
-no wind/sway, no terrain callbacks, no collision. Vision verdicts and residual
-limits are recorded in `docs/known-issues.md` (KI-13..KI-25) and
-`tests/fixtures/NOTES.md`.
+- `tree_closeup_day.png` (broadleaf seed 137, near LOD): **2.5/5** — the lower
+  branch scaffold is now plainly visible and the crown reads as one coherent
+  mass; but it reads as a simple Y/slingshot under an abruptly undercut crown
+  (no secondary branch hierarchy), the trunk is thin for the crown, and the
+  fork junction is knotty. A second framing with a taller seed (211) scored
+  **2/5** because the bare scaffold band looked like a shelf of poles; seed
+  137 is the recorded shot.
+- `wind_t0.png` / `wind_t15.png` (`ctx.set_time(0)` / `(1.5)`, same camera):
+  **3/5** — 66,958 px changed (>2/255, max diff 187) in a bbox from the crown
+  down to the ground shadow, with 1,521 changed px in the ground shadow rows:
+  wind sway is present and shadows follow (gpu3d applies the same wind in the
+  shadow depth pass). No detached foliage; motion reads as a gentle breeze,
+  not a strong bend. `wind_t15` visual: mild rightward shear, no shadow break.
+- `backlit_sunset.png` (maple, `receive_shadow = true`, floor = 0.35): **2–2.5/5**
+  — numeric scan over foliage pixels: max RGB **241, 193, 160**, 0 clipped
+  pixels (≤245 rule holds); the floor removes the v0.5.1 mint/pale patch defect
+  and keeps the shadowed crown from crushing, but the glow reads as a faint
+  neutral/olive lift rather than a golden sunset rim; no clipped highlights.
+- `grass_closeup.png` (400-clump cap scatter, 193 clumps in close frame +
+  litter decals, wind): **3/5** — clumps read as dense thin upright blades (not
+  flat cards/confetti) with green/brown variation; residual limits: boxy
+  footprints and flat bases, very vertical/stiff blades, noisy dithered cast
+  shadows detached from some bases, litter decals subtle. A tighter camera
+  pass scored 2.5/5 (oversized cropped foreground clump) — the recorded shot
+  uses camera `(0.2, 0.62, 3.1)`.
+- `species_lineup.png` (21 trees, near/mid/far): **~2.3–2.4/5** overall (near
+  2.6, mid 2.3, far 2.0; bare snag 3.5 near / 3.0 far; broadleaf family 2.3–3.0;
+  conifer whorls 1.5–2) — consistent palette and lighting, but the near
+  sampler's wide crown crowds the snag, the mid snag is occluded, broadleaf
+  crowns remain egg/ball-like, and conifer tiers still merge at
+  near/mid distance (5–7 boughs/tier + odd-tier radius step is not enough to
+  read as crisp whorls at this camera).
+- `forest_day.png` (12 near + 60 mid + 110 far instanced, 400 clump understory
+  + 5,723 tufts): **2–2.25/5** — readable forest, consistent fog and shadows;
+  new clumps add understory scale but at this distance read as salt-and-pepper
+  dots on a flat ground plane, spacing still orchard-like, flat horizon.
+- `conifer_closeup.png`, `bark_closeup.png`, `ground_cover.png`, `dbg_grass.png`
+  rendered for diagnostics; v0.5.1's conifer 3/5 / bark 3/5 / ground 2.5/5
+  limitations carry forward (tier articulation improved in geometry but still
+  fuzzy at distance; bark unchanged; flat placeholder ground).
+
+Numeric gates all pass: near coverage fixture seeds 0.859–0.990 (aggregate
+mean 0.930, mid 0.900); near min 0.858 (maple); notch mean ≤ 0.009 on fixture
+seeds and ≤ 0.003 average in the 12-seed sweep (conifer sweep worst 0.231 ≤
+0.26, shrub 0.071 ≤ 0.40); broadleaf compactness 0.754 (sweep min 0.742);
+trunk visible 0.345–0.603 H; branch window low_fill near 0.825 (broadleaf) /
+0.307 (maple) vs mid 0.988 / 0.899; near limb radius ×1.4 mid; atlas luma
+window 0.854–1.138 × mean, saturation 0.286–0.335, hue 85–100°; grass-blade
+atlas 58–59 % opaque; batch120 144,785 tris ≤ 175,000, 14 draws ≤ 20; near120
+734,594 tris, 12 draws; textures 46.25 MiB ≤ 55 MiB; backlit peak 241 ≤ 245.
+
+Remaining friction: gpu3d wind does not rotate normals (lighting stays fixed
+while geometry sways) and uses local `.y / height` (base at y = 0; root skirts
+dip ~0.2 m below and are pinned); instanced cluster draws share a sprite mesh
+whose local height is not the per-instance tree height, so wind on the
+instanced path must use representative heights or direct canonical meshes.
+The backlight floor lifts shadowed transmission uniformly, which flattens
+sunset contrast into a faint warm lift rather than a directional rim.
+Grass clumps are 12–15 flat crossed blade cards with vertical bristle
+profiles and boxy scatter footprints; far LOD remains big cluster cards (no
+tint silhouette, no hysteresis); the v0.6 branch window intentionally opens
+the near lower crown (mid/far stay closed) so near/mid silhouettes differ
+slightly; the frozen v0.5.1/v0.4 recipes remain available and unchanged.
+Vision verdicts and residual limits are recorded in `docs/known-issues.md`
+(KI-13..KI-25 carried, KI-26..KI-31 new) and `tests/fixtures/NOTES.md`.

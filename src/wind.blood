@@ -1,0 +1,104 @@
+/// Per-species wind sway constants for `flora` v0.6.0: `WindSpec` mirrors
+/// gpu3d v0.13.0 `MeshOpts.wind` (`Wind { amp, freq, height, dir }`).
+/// `amp` is the peak world-metre sway at local `y >= height`, `freq` the
+/// gust angular frequency (rad/s) fed to gpu3d's `sin(t*freq + ph)`, `height`
+/// the local mesh height the `(y/height)^2` bend weight normalises to, and
+/// `dir` the world XZ sway direction (normalised in the shader).
+///
+/// Base-at-y=0 contract: every v0.5/v0.6 tree mesh has its trunk base ring at
+/// local y ~ 0 (root skirt / buttress roots dip slightly below y = 0 for
+/// terrain seating). gpu3d clamps `local.y / height` to `[0, 1]`, so the
+/// below-ground roots are pinned (bend 0) and the canopy top bends by `amp`.
+namespace flora
+
+/// gpu3d-compatible wind sway parameters (matches `gpu3d.Wind` fields).
+/// `amp >= 0` world metres, `freq` finite rad/s, `height > 0` local metres,
+/// `dir` finite non-zero XZ.
+@derive(Copy)
+pub struct WindSpec {
+    pub amp: f32
+    pub freq: f32
+    pub height: f32
+    pub dir: [f32; 2]
+}
+
+/// Default world-XZ wind direction: +X, normalised.
+pub const WIND_DIR_DEFAULT: [f32; 2] = [1.0, 0.0]
+
+/// Documented per-species amplitude envelope (metres at canopy top).
+pub const WIND_AMP_MIN: f32 = 0.03
+pub const WIND_AMP_MAX: f32 = 0.10
+/// Gust angular-frequency envelope (rad/s).
+pub const WIND_FREQ_MIN: f32 = 0.80
+pub const WIND_FREQ_MAX: f32 = 1.25
+
+/// Wind constants for `species` (unknown → broadleaf). Amplitude/frequency:
+/// broadleaf 0.085 m / 1.00, maple 0.090 / 1.05, conifer 0.040 / 0.85,
+/// pine 0.050 / 0.90, columnar 0.040 / 0.95, shrub 0.050 / 1.25,
+/// bare 0.030 / 0.80. `height` is the canonical mesh height
+/// (`tree_params(sp, canonical_seed(sp)).height`) so the bend weight reaches
+/// 1 at the treetop; `dir = WIND_DIR_DEFAULT` (+X). Pass the result to
+/// `gpu3d.MeshOpts.wind` (and the same time to `GpuContext.set_time` for the
+/// shadow/AO depth passes). For a bespoke non-canonical tree mesh use
+/// `flora_wind_seed(species, seed)` so `height` matches that mesh.
+pub fn flora_wind(species: u64) -> WindSpec {
+    let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
+    let h = tree_params(sp, canonical_seed(sp)).height.to_f32()
+    if sp == SPECIES_CONIFER {
+        WindSpec { amp: 0.040f32, freq: 0.85f32, height: h, dir: WIND_DIR_DEFAULT }
+    } else if sp == SPECIES_MAPLE {
+        WindSpec { amp: 0.090f32, freq: 1.05f32, height: h, dir: WIND_DIR_DEFAULT }
+    } else if sp == SPECIES_PINE {
+        WindSpec { amp: 0.050f32, freq: 0.90f32, height: h, dir: WIND_DIR_DEFAULT }
+    } else if sp == SPECIES_SHRUB {
+        WindSpec { amp: 0.050f32, freq: 1.25f32, height: h, dir: WIND_DIR_DEFAULT }
+    } else if sp == SPECIES_COLUMNAR {
+        WindSpec { amp: 0.040f32, freq: 0.95f32, height: h, dir: WIND_DIR_DEFAULT }
+    } else if sp == SPECIES_BARE {
+        WindSpec { amp: 0.030f32, freq: 0.80f32, height: h, dir: WIND_DIR_DEFAULT }
+    } else {
+        WindSpec { amp: 0.085f32, freq: 1.00f32, height: h, dir: WIND_DIR_DEFAULT }
+    }
+}
+
+/// Per-tree wind constants for `species` grown from `seed`: same amp/freq/dir
+/// as `flora_wind`, with `height = tree_params(sp, seed).height` matching a
+/// mesh built by `build_tree(sp, seed, lod)` (all LODs share the same height).
+pub fn flora_wind_seed(species: u64, seed: u64) -> WindSpec {
+    let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
+    let base = flora_wind(sp)
+    let h = tree_params(sp, seed).height.to_f32()
+    WindSpec { amp: base.amp, freq: base.freq, height: h, dir: base.dir }
+}
+
+/// Wind constants for `grass_clump_mesh`: amp 0.085 m (in the 0.07-0.10
+/// clump range), freq 1.20 rad/s, height 0.50 m (tallest clump card,
+/// `GRASS_CLUMP_HEIGHT_MAX`; shorter clumps bend proportionally less), dir +X.
+pub fn grass_clump_wind() -> WindSpec {
+    WindSpec { amp: 0.085f32, freq: 1.20f32, height: 0.50f32, dir: WIND_DIR_DEFAULT }
+}
+
+/// True when `w` satisfies gpu3d v0.13 `wind_valid`: all fields finite,
+/// `amp >= 0`, `freq > 0`, `height > 0`, and `dir` non-zero in XZ.
+pub fn wind_spec_valid(w: WindSpec) -> bool {
+    let vals = [w.amp, w.freq, w.height, w.dir[0], w.dir[1]]
+    let i = 0u64
+    while i < 5u64 {
+        let v = vals[i]
+        if v != v || std.f64.abs(v.to_f64()) > 1.0e30 { return false }
+        i += 1u64
+    }
+    if w.amp < 0.0f32 || w.freq <= 0.0f32 || w.height <= 0.0f32 { return false }
+    let d2 = w.dir[0].to_f64() * w.dir[0].to_f64() + w.dir[1].to_f64() * w.dir[1].to_f64()
+    d2 > 1.0e-12
+}
+
+/// Bend weight `clamp(local_y / height, 0, 1)^2` used by gpu3d's wind vertex
+/// sway (exposed for tests and CPU-side checks; below-ground values clamp to
+/// 0, values at or above `height` clamp to 1).
+pub fn wind_bend(height: f32, local_y: f32) -> f32 {
+    if height <= 0.0f32 { return 0.0f32 }
+    let h = local_y / height
+    let c = if h != h { 0.0f32 } else if h < 0.0f32 { 0.0f32 } else if h > 1.0f32 { 1.0f32 } else { h }
+    c * c
+}

@@ -389,10 +389,17 @@ priv struct CardCtx {
     pub atlas: u64
     pub crown_c: geom.Vec3
     pub size_k: f64
+    /// Lowest allowed tree card height for the current build (0.282 H in the
+    /// frozen v0.5 path, 0.335 H for v0.6 broadleaf/maple/columnar; 0 = use
+    /// the species default).
+    pub floor_y: f64
+    /// v0.6 raised crown base: leaf volumes whose requested centre is below
+    /// this absolute y are skipped (wood remains), exposing scaffolds.
+    pub skip_below_y: f64
 }
 
 priv fn card_ctx_new(atlas: u64, crown_c: geom.Vec3, move track: AnchorTrack, size_k: f64) -> CardCtx {
-    CardCtx { bands: card_bands_new(), track: track, atlas: atlas, crown_c: crown_c, size_k: size_k }
+    CardCtx { bands: card_bands_new(), track: track, atlas: atlas, crown_c: crown_c, size_k: size_k, floor_y: 0.0, skip_below_y: 0.0 }
 }
 
 /// Random card axis: biased upward with up to `tilt_max` radians of tilt.

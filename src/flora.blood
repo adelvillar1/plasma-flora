@@ -3306,15 +3306,6 @@ pub struct AnchorStats {
     pub stray: u64
 }
 
-/// Re-runs the v5 near recipe for `(species, seed)` with anchor tracking and
-/// measures how far every leaf-cluster centre sits from its nearest
-/// branch/stem anchor point. Far/mid LODs and unknown ids are not tracked
-/// (unknown ids fall back to broadleaf; LOD is always the near recipe).
-/// `SPECIES_BARE` has no cards (`clusters == 0`, `max_dist == 0`).
-pub fn tree_anchor_stats(species: u64, seed: u64) -> AnchorStats {
-    tree_anchor_stats_v5(species, seed)
-}
-
 /// Legacy v0.3 anchor stats (opaque foliage clusters of `build_tree_legacy`).
 pub fn tree_anchor_stats_legacy(species: u64, seed: u64) -> AnchorStats {
     let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
@@ -3395,7 +3386,7 @@ pub struct TreeParts {
 /// tint-slot silhouettes live in `build_tree_legacy`). Unknown species ids
 /// clamp to broadleaf. `textures_for(species)` names the atlases to upload.
 pub fn build_tree(species: u64, seed: u64, lod: u64) -> TreeParts {
-    build_tree_v5(species, seed, lod)
+    build_tree_v6(species, seed, lod)
 }
 
 /// Legacy v0.3 opaque flat-shaded geometry (tint slots only, no textures or

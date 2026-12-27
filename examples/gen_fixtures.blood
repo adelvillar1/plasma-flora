@@ -85,6 +85,7 @@ priv fn atlas_name(kind: u64) -> str {
     else if kind == ATLAS_MAPLE_SPRING { "maple_spring" }
     else if kind == ATLAS_GROUND { "ground" }
     else if kind == ATLAS_ROCK { "rock_surface" }
+    else if kind == ATLAS_GRASS_BLADES { "grass_blades" }
     else { "broadleaf" }
 }
 
@@ -385,10 +386,10 @@ priv fn gen_measured_v4() -> str {
 // ---------------------------------------------------------------- measured v5 JSON
 
 priv fn json_case_v5(sp: u64, seed: u64) -> str {
-    let tp = build_tree(sp, seed, LOD_NEAR)
-    let mp = build_tree(sp, seed, LOD_MID)
-    let fp = build_tree(sp, seed, LOD_FAR)
-    let st = tree_structure(sp, seed, LOD_NEAR)
+    let tp = build_tree_v5(sp, seed, LOD_NEAR)
+    let mp = build_tree_v5(sp, seed, LOD_MID)
+    let fp = build_tree_v5(sp, seed, LOD_FAR)
+    let st = tree_structure_v5(sp, seed, LOD_NEAR)
     "  {\n   \"species\": ${sp}, \"seed\": ${seed},\n   \"near_tris\": ${tree_parts_tris(tp)}, \"near_verts\": ${tree_parts_verts(tp)},\n   \"near_bark\": ${tree_parts_bark_tris(tp)}, \"near_cards\": ${tree_parts_card_tris(tp)},\n   \"near_bands\": [${card_mesh_band_tris(tp.cards, 0u64)}, ${card_mesh_band_tris(tp.cards, 1u64)}, ${card_mesh_band_tris(tp.cards, 2u64)}, ${card_mesh_band_tris(tp.cards, 3u64)}],\n   \"mid_tris\": ${tree_parts_tris(mp)}, \"mid_verts\": ${tree_parts_verts(mp)},\n   \"mid_bark\": ${tree_parts_bark_tris(mp)}, \"mid_cards\": ${tree_parts_card_tris(mp)},\n   \"far_tris\": ${tree_parts_tris(fp)}, \"far_verts\": ${tree_parts_verts(fp)},\n   \"far_bark\": ${tree_parts_bark_tris(fp)}, \"far_cards\": ${tree_parts_card_tris(fp)},\n   \"limbs\": ${st.limbs}, \"secondaries\": ${st.secondaries}, \"twigs\": ${st.twigs}, \"boughs\": ${st.boughs}, \"stems\": ${st.stems},\n   \"clusters\": ${st.clusters}, \"cards\": ${st.cards},\n   \"near_bounds\": ${json_bounds(tree_parts_bounds(tp))},\n   \"mid_bounds\": ${json_bounds(tree_parts_bounds(mp))},\n   \"far_bounds\": ${json_bounds(tree_parts_bounds(fp))}\n  }"
 }
 
@@ -420,9 +421,9 @@ priv fn gen_measured_v5() -> str {
         let k = 0u64
         while k < 24u64 {
             let seed = 1000u64 + k * 37u64 + sp * 11u64
-            let nt = tree_parts_tris(build_tree(sp, seed, LOD_NEAR))
-            let mt = tree_parts_tris(build_tree(sp, seed, LOD_MID))
-            let ft = tree_parts_tris(build_tree(sp, seed, LOD_FAR))
+            let nt = tree_parts_tris(build_tree_v5(sp, seed, LOD_NEAR))
+            let mt = tree_parts_tris(build_tree_v5(sp, seed, LOD_MID))
+            let ft = tree_parts_tris(build_tree_v5(sp, seed, LOD_FAR))
             if nt < nmn { nmn = nt }
             if nt > nmx { nmx = nt }
             nsm += nt
@@ -443,9 +444,9 @@ priv fn gen_measured_v5() -> str {
     let spc = 0u64
     while spc < 6u64 {
         let seed = 101u64 + spc * 57u64
-        let c = crown_coverage(spc, seed, LOD_NEAR)
-        let cm = crown_coverage(spc, seed, LOD_MID)
-        let cf = crown_coverage(spc, seed, LOD_FAR)
+        let c = crown_coverage_v5(spc, seed, LOD_NEAR)
+        let cm = crown_coverage_v5(spc, seed, LOD_MID)
+        let cf = crown_coverage_v5(spc, seed, LOD_FAR)
         out.push_str("  {\"species\": ${spc}, \"seed\": ${seed}, \"near_front\": ${fmt_dec(c.front, 5)}, \"near_side\": ${fmt_dec(c.side, 5)}, \"near_diag\": ${fmt_dec(c.diag, 5)}, \"near_min\": ${fmt_dec(c.min_view, 5)}, \"near_mean\": ${fmt_dec(c.mean_view, 5)}, \"near_bbox\": ${fmt_dec(c.bbox_front, 5)}, \"mid_min\": ${fmt_dec(cm.min_view, 5)}, \"mid_mean\": ${fmt_dec(cm.mean_view, 5)}, \"far_min\": ${fmt_dec(cf.min_view, 5)}, \"far_mean\": ${fmt_dec(cf.mean_view, 5)}, \"notch_mean\": ${fmt_dec(c.notch_mean, 5)}, \"notch_max\": ${fmt_dec(c.notch_max, 5)}, \"compactness\": ${fmt_dec(c.compactness, 5)}, \"aspect\": ${fmt_dec(c.aspect, 5)}, \"trunk_front\": ${fmt_dec(c.trunk_visible_front, 5)}, \"trunk_side\": ${fmt_dec(c.trunk_visible_side, 5)}, \"mid_trunk_front\": ${fmt_dec(cm.trunk_visible_front, 5)}}")
         if spc + 1u64 < 6u64 { out.push_str(",\n") } else { out.push_str("\n") }
         spc += 1u64
@@ -548,9 +549,9 @@ priv fn gen_measured_v5() -> str {
     let i2 = 0u64
     while i2 < tree_instances_count(ti) {
         let pl = ti.placements[i2]
-        let t = tree_parts_tris(build_tree(pl.species, pl.seed, pl.lod))
+        let t = tree_parts_tris(build_tree_v5(pl.species, pl.seed, pl.lod))
         if pl.lod == LOD_FAR { ftr += t } else if pl.lod == LOD_MID { mtr += t } else { ntr += t }
-        vt += tree_parts_verts(build_tree(pl.species, pl.seed, pl.lod))
+        vt += tree_parts_verts(build_tree_v5(pl.species, pl.seed, pl.lod))
         i2 += 1u64
     }
     out.push_str(" \"batch120\": {\"count\": ${tree_instances_count(ti)}, \"near_tris\": ${ntr}, \"mid_tris\": ${mtr}, \"far_tris\": ${ftr}, \"tris\": ${ntr + mtr + ftr}, \"verts\": ${vt}, \"groups\": ${instanced_mesh_groups(ti)}, \"card_draws\": ${card_draw_count(ti)}, \"trunk_draws\": ${trunk_draw_count(ti)}, \"bare_draws\": ${bare_skeleton_draw_count(ti)}, \"draws\": ${instanced_draw_count(ti)}},\n")
@@ -564,7 +565,7 @@ priv fn gen_measured_v5() -> str {
     let i3 = 0u64
     while i3 < 120u64 {
         let pl = tn.placements[i3]
-        ntr2 += tree_parts_tris(build_tree(pl.species, pl.seed, LOD_NEAR))
+        ntr2 += tree_parts_tris(build_tree_v5(pl.species, pl.seed, LOD_NEAR))
         i3 += 1u64
     }
     out.push_str(" \"batch_near120\": {\"count\": ${tree_instances_count(tn)}, \"tris\": ${ntr2}, \"draws\": ${instanced_draw_count(tn)}},\n")
@@ -619,7 +620,7 @@ priv fn gen_measured_v5() -> str {
         let kk = 0u64
         while kk < 24u64 {
             let seed = 2000u64 + kk * 61u64 + spa * 17u64
-            let a = tree_anchor_stats(spa, seed)
+            let a = tree_anchor_stats_v5(spa, seed)
             let p = tree_params(spa, seed)
             if a.clusters < cmin { cmin = a.clusters }
             if a.clusters > cmax { cmax = a.clusters }
@@ -652,6 +653,280 @@ priv fn gen_measured_v5() -> str {
     out.to_str() ?? "{}"
 }
 
+// ---------------------------------------------------------------- measured v6 JSON
+
+priv fn json_case_v6(sp: u64, seed: u64) -> str {
+    let tp = build_tree(sp, seed, LOD_NEAR)
+    let mp = build_tree(sp, seed, LOD_MID)
+    let fp = build_tree(sp, seed, LOD_FAR)
+    let st = tree_structure(sp, seed, LOD_NEAR)
+    "  {\n   \"species\": ${sp}, \"seed\": ${seed},\n   \"near_tris\": ${tree_parts_tris(tp)}, \"near_verts\": ${tree_parts_verts(tp)},\n   \"near_bark\": ${tree_parts_bark_tris(tp)}, \"near_cards\": ${tree_parts_card_tris(tp)},\n   \"near_bands\": [${card_mesh_band_tris(tp.cards, 0u64)}, ${card_mesh_band_tris(tp.cards, 1u64)}, ${card_mesh_band_tris(tp.cards, 2u64)}, ${card_mesh_band_tris(tp.cards, 3u64)}],\n   \"mid_tris\": ${tree_parts_tris(mp)}, \"mid_verts\": ${tree_parts_verts(mp)},\n   \"mid_bark\": ${tree_parts_bark_tris(mp)}, \"mid_cards\": ${tree_parts_card_tris(mp)},\n   \"far_tris\": ${tree_parts_tris(fp)}, \"far_verts\": ${tree_parts_verts(fp)},\n   \"far_bark\": ${tree_parts_bark_tris(fp)}, \"far_cards\": ${tree_parts_card_tris(fp)},\n   \"limbs\": ${st.limbs}, \"secondaries\": ${st.secondaries}, \"twigs\": ${st.twigs}, \"boughs\": ${st.boughs}, \"stems\": ${st.stems},\n   \"clusters\": ${st.clusters}, \"cards\": ${st.cards},\n   \"near_bounds\": ${json_bounds(tree_parts_bounds(tp))},\n   \"mid_bounds\": ${json_bounds(tree_parts_bounds(mp))},\n   \"far_bounds\": ${json_bounds(tree_parts_bounds(fp))}\n  }"
+}
+
+priv fn gen_measured_v6() -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\n \"provenance\": \"captured from the flora v0.6.0 growth-model / wind / backlight-floor / grass-clump implementation (Blood 0.0.19) by examples/gen_fixtures.blood; see tests/fixtures/NOTES.md\",\n")
+    let sps: [u64; 14] = [0u64, 0u64, 0u64, 1u64, 1u64, 2u64, 2u64, 3u64, 3u64, 4u64, 4u64, 5u64, 5u64, 6u64]
+    let sds: [u64; 14] = [101u64, 137u64, 211u64, 202u64, 311u64, 303u64, 505u64, 404u64, 517u64, 101u64, 211u64, 202u64, 311u64, 303u64]
+    out.push_str(" \"geometry_cases\": [\n")
+    let i = 0u64
+    while i < 14u64 {
+        out.push_str(json_case_v6(sps[i], sds[i]))
+        if i < 13u64 { out.push_str(",\n") } else { out.push_str("\n") }
+        i += 1u64
+    }
+    out.push_str(" ],\n")
+    out.push_str(" \"species_stats\": [\n")
+    let sp = 0u64
+    while sp < SPECIES_COUNT {
+        let nmn = 1000000u64
+        let nmx = 0u64
+        let nsm = 0u64
+        let mmn = 1000000u64
+        let mmx = 0u64
+        let msm = 0u64
+        let fmn = 1000000u64
+        let fmx = 0u64
+        let k = 0u64
+        while k < 24u64 {
+            let seed = 1000u64 + k * 37u64 + sp * 11u64
+            let nt = tree_parts_tris(build_tree(sp, seed, LOD_NEAR))
+            let mt = tree_parts_tris(build_tree(sp, seed, LOD_MID))
+            let ft = tree_parts_tris(build_tree(sp, seed, LOD_FAR))
+            if nt < nmn { nmn = nt }
+            if nt > nmx { nmx = nt }
+            nsm += nt
+            if mt < mmn { mmn = mt }
+            if mt > mmx { mmx = mt }
+            msm += mt
+            if ft < fmn { fmn = ft }
+            if ft > fmx { fmx = ft }
+            k += 1u64
+        }
+        out.push_str("  {\"species\": ${sp}, \"near_min\": ${nmn}, \"near_max\": ${nmx}, \"near_sum\": ${nsm}, \"mid_min\": ${mmn}, \"mid_max\": ${mmx}, \"mid_sum\": ${msm}, \"far_min\": ${fmn}, \"far_max\": ${fmx}}")
+        if sp + 1u64 < SPECIES_COUNT { out.push_str(",\n") } else { out.push_str("\n") }
+        sp += 1u64
+    }
+    out.push_str(" ],\n")
+    out.push_str(" \"coverage_cases\": [\n")
+    let spc = 0u64
+    while spc < 6u64 {
+        let seed = 101u64 + spc * 57u64
+        let c = crown_coverage(spc, seed, LOD_NEAR)
+        let cm = crown_coverage(spc, seed, LOD_MID)
+        let cf = crown_coverage(spc, seed, LOD_FAR)
+        out.push_str("  {\"species\": ${spc}, \"seed\": ${seed}, \"near_front\": ${fmt_dec(c.front, 5)}, \"near_side\": ${fmt_dec(c.side, 5)}, \"near_diag\": ${fmt_dec(c.diag, 5)}, \"near_min\": ${fmt_dec(c.min_view, 5)}, \"near_mean\": ${fmt_dec(c.mean_view, 5)}, \"near_bbox\": ${fmt_dec(c.bbox_front, 5)}, \"near_low\": ${fmt_dec(c.low_fill, 5)}, \"mid_min\": ${fmt_dec(cm.min_view, 5)}, \"mid_mean\": ${fmt_dec(cm.mean_view, 5)}, \"mid_low\": ${fmt_dec(cm.low_fill, 5)}, \"far_min\": ${fmt_dec(cf.min_view, 5)}, \"far_mean\": ${fmt_dec(cf.mean_view, 5)}, \"notch_mean\": ${fmt_dec(c.notch_mean, 5)}, \"notch_max\": ${fmt_dec(c.notch_max, 5)}, \"compactness\": ${fmt_dec(c.compactness, 5)}, \"aspect\": ${fmt_dec(c.aspect, 5)}, \"trunk_front\": ${fmt_dec(c.trunk_visible_front, 5)}, \"trunk_side\": ${fmt_dec(c.trunk_visible_side, 5)}, \"mid_trunk_front\": ${fmt_dec(cm.trunk_visible_front, 5)}}")
+        if spc + 1u64 < 6u64 { out.push_str(",\n") } else { out.push_str("\n") }
+        spc += 1u64
+    }
+    out.push_str(" ],\n")
+    out.push_str(" \"branch_cases\": [\n")
+    let spb = 0u64
+    while spb < 6u64 {
+        let seed = 101u64 + spb * 57u64
+        let b = branch_visibility(spb, seed)
+        out.push_str("  {\"species\": ${spb}, \"seed\": ${seed}, \"near_low_fill\": ${fmt_dec(b.near_low_fill, 5)}, \"mid_low_fill\": ${fmt_dec(b.mid_low_fill, 5)}, \"near_low_gap\": ${fmt_dec(b.near_low_gap, 5)}, \"mid_low_gap\": ${fmt_dec(b.mid_low_gap, 5)}, \"near_limb_end_r\": ${fmt_dec(b.near_limb_end_r, 6)}, \"mid_limb_end_r\": ${fmt_dec(b.mid_limb_end_r, 6)}, \"near_secondaries\": ${b.near_secondaries}, \"mid_secondaries\": ${b.mid_secondaries}, \"near_bark_tris\": ${b.near_bark_tris}, \"mid_bark_tris\": ${b.mid_bark_tris}, \"near_low_card_frac\": ${fmt_dec(b.near_low_card_frac, 5)}, \"mid_low_card_frac\": ${fmt_dec(b.mid_low_card_frac, 5)}, \"near_window_card_frac\": ${fmt_dec(b.near_window_card_frac, 5)}, \"mid_window_card_frac\": ${fmt_dec(b.mid_window_card_frac, 5)}}")
+        if spb + 1u64 < 6u64 { out.push_str(",\n") } else { out.push_str("\n") }
+        spb += 1u64
+    }
+    out.push_str(" ],\n")
+    out.push_str(" \"wind\": [\n")
+    let spw = 0u64
+    while spw < SPECIES_COUNT {
+        let w = flora_wind(spw)
+        let ws = flora_wind_seed(spw, 101u64 + spw * 57u64)
+        let tp = build_tree(spw, canonical_seed(spw), LOD_NEAR)
+        let bb = tree_parts_bounds(tp)
+        let cb = card_mesh_bounds(tp.cards)
+        let vok: u64 = if wind_spec_valid(w) { 1u64 } else { 0u64 }
+        out.push_str("  {\"species\": ${spw}, \"amp\": ${fmt_dec(w.amp.to_f64(), 4)}, \"freq\": ${fmt_dec(w.freq.to_f64(), 4)}, \"height\": ${fmt_dec(w.height.to_f64(), 4)}, \"dir_x\": ${fmt_dec(w.dir[0].to_f64(), 4)}, \"dir_y\": ${fmt_dec(w.dir[1].to_f64(), 4)}, \"valid\": ${vok}, \"seed_height\": ${fmt_dec(ws.height.to_f64(), 4)}, \"tree_height\": ${fmt_dec(tp.params.height, 4)}, \"mesh_min_y\": ${fmt_dec(bb.min_y, 4)}, \"mesh_max_y\": ${fmt_dec(bb.max_y, 4)}, \"card_min_y\": ${fmt_dec(cb.min_y, 4)}}")
+        if spw + 1u64 < SPECIES_COUNT { out.push_str(",\n") } else { out.push_str("\n") }
+        spw += 1u64
+    }
+    out.push_str(" ],\n")
+    out.push_str(" \"materials\": [\n")
+    let spm = 0u64
+    while spm < SPECIES_COUNT {
+        let m = flora_material(spm)
+        let spec = textures_for(spm)
+        let peak_max = 0.0
+        let floor_r = 0.0
+        let floor_g = 0.0
+        let floor_b = 0.0
+        if spec.card_shades > 0u64 {
+            let at = leaf_atlas(spec.leaf_atlas)
+            let rmax = 0u64
+            let gmax = 0u64
+            let bmax = 0u64
+            let yy = 0u64
+            while yy < at.h {
+                let xx = 0u64
+                while xx < at.w {
+                    let px = at.pixel(xx, yy)
+                    if px[3] >= 128u8 {
+                        if px[0] > rmax { rmax = px[0].to_u64() }
+                        if px[1] > gmax { gmax = px[1].to_u64() }
+                        if px[2] > bmax { bmax = px[2].to_u64() }
+                    }
+                    xx += 1u64
+                }
+                yy += 1u64
+            }
+            let alb = [srgb_lin_f(rmax), srgb_lin_f(gmax), srgb_lin_f(bmax)]
+            let peak = backlit_peak(spm, alb)
+            let pr = linear_to_srgb(peak[0]).to_f64()
+            let pg = linear_to_srgb(peak[1]).to_f64()
+            let pb = linear_to_srgb(peak[2]).to_f64()
+            if pr > peak_max { peak_max = pr }
+            if pg > peak_max { peak_max = pg }
+            if pb > peak_max { peak_max = pb }
+            let fp = backlit_floor_peak(spm, alb)
+            floor_r = fp[0].to_f64()
+            floor_g = fp[1].to_f64()
+            floor_b = fp[2].to_f64()
+        }
+        out.push_str("  {\"species\": ${spm}, \"translucency\": ${fmt_dec(m.translucency.to_f64(), 3)}, \"roughness\": ${fmt_dec(m.roughness.to_f64(), 3)}, \"specular\": ${fmt_dec(m.specular.to_f64(), 3)}, \"env_reflect\": ${fmt_dec(m.env_reflect.to_f64(), 3)}, \"backlight_floor\": ${fmt_dec(m.backlight_floor.to_f64(), 3)}, \"backlit_peak_srgb\": ${fmt_dec(peak_max, 5)}, \"floor_peak_r\": ${fmt_dec(floor_r, 6)}, \"floor_peak_g\": ${fmt_dec(floor_g, 6)}, \"floor_peak_b\": ${fmt_dec(floor_b, 6)}}")
+        if spm + 1u64 < SPECIES_COUNT { out.push_str(",\n") } else { out.push_str("\n") }
+        spm += 1u64
+    }
+    out.push_str(" ],\n")
+    // grass blade atlas stats
+    let ga = leaf_atlas(ATLAS_GRASS_BLADES)
+    let opq_min = 1000000u64
+    let opq_max = 0u64
+    let black = 0u64
+    let partial = 0u64
+    let corner_max = 0u64
+    let t = 0u64
+    while t < 4u64 {
+        let ox = (t % 2u64) * 256u64
+        let oy = (t / 2u64) * 256u64
+        let opq = 0u64
+        let y = 0u64
+        while y < 256u64 {
+            let x = 0u64
+            while x < 256u64 {
+                let px = ga.pixel(ox + x, oy + y)
+                if px[3] >= 128u8 {
+                    opq += 1u64
+                } else {
+                    if px[3] > 0u8 { partial += 1u64 }
+                    let rgb = px[0].to_u64() + px[1].to_u64() + px[2].to_u64()
+                    if rgb < 12u64 { black += 1u64 }
+                }
+                if (x < 8u64 || x >= 248u64) && (y < 8u64 || y >= 248u64) {
+                    if px[3].to_u64() > corner_max { corner_max = px[3].to_u64() }
+                }
+                x += 1u64
+            }
+            y += 1u64
+        }
+        let pct = opq * 100u64 / 65536u64
+        if pct < opq_min { opq_min = pct }
+        if pct > opq_max { opq_max = pct }
+        t += 1u64
+    }
+    out.push_str(" \"grass_blades\": {\"w\": ${ga.w}, \"h\": ${ga.h}, \"tiles\": ${ga.tile_count()}, \"opaque_pct_min\": ${opq_min}, \"opaque_pct_max\": ${opq_max}, \"black_transparent\": ${black}, \"partial_alpha\": ${partial}, \"corner_alpha_max\": ${corner_max}},\n")
+    out.push_str(" \"clumps\": [\n")
+    let cs = 0u64
+    while cs < 6u64 {
+        let g = grass_clump_mesh(cs)
+        let b = mesh_bounds(g.mesh)
+        out.push_str("  {\"seed\": ${cs}, \"cards\": ${g.cards}, \"tris\": ${mesh_tris(g.mesh)}, \"height\": ${fmt_dec(g.height, 4)}, \"min_y\": ${fmt_dec(b.min_y, 4)}, \"max_y\": ${fmt_dec(b.max_y, 4)}, \"width\": ${fmt_dec(b.max_x - b.min_x, 4)}, \"depth\": ${fmt_dec(b.max_z - b.min_z, 4)}}")
+        if cs + 1u64 < 6u64 { out.push_str(",\n") } else { out.push_str("\n") }
+        cs += 1u64
+    }
+    out.push_str(" ],\n")
+    let cc = ground_cover_batch_clump(77u64, -10.0, -10.0, 20.0, 20.0, 0.6, 0.0, 0.0, 0.0, 0.75, 1.35)
+    let cc2 = ground_cover_batch_clump(77u64, -50.0, -50.0, 100.0, 100.0, 1.0, 0.0, 0.0, 0.0, 0.75, 1.35)
+    out.push_str(" \"clump_scatter\": {\"seed\": 77, \"area20_d0_6_count\": ${cc.count}, \"area20_d0_6_bytes\": ${cc.records.len() * 4u64}, \"area100_d1_count\": ${cc2.count}, \"area100_d1_bytes\": ${cc2.records.len() * 4u64}, \"max_clumps\": ${cc2.max_clumps}, \"tris_per_clump\": ${cc2.tris_per_clump}},\n")
+    let lt = litter_mesh(5u64)
+    let lb = mesh_bounds(lt.mesh)
+    out.push_str(" \"litter\": {\"seed\": 5, \"tris\": ${mesh_tris(lt.mesh)}, \"min_y\": ${fmt_dec(lb.min_y, 5)}, \"max_y\": ${fmt_dec(lb.max_y, 5)}},\n")
+    // 120-tree mixed 3-LOD TreeInstances (v6 geometry)
+    let ti = tree_instances_new()
+    let k = 0u64
+    while k < 10u64 {
+        tree_instances_add(mut ti, k % 7u64, 5000u64 + k * 131u64, LOD_NEAR, k.to_f64() * 7.0 - 35.0, 0.0, 1.0)
+        k += 1u64
+    }
+    let k2 = 0u64
+    while k2 < 30u64 {
+        tree_instances_add(mut ti, k2 % 7u64, 9000u64 + k2 * 53u64, LOD_MID, k2.to_f64() * 5.0 - 75.0, -30.0, 1.0)
+        k2 += 1u64
+    }
+    let k3 = 0u64
+    while k3 < 80u64 {
+        tree_instances_add(mut ti, k3 % 7u64, 20000u64 + k3 * 71u64, LOD_FAR, k3.to_f64() * 6.0 - 240.0, -90.0, 1.0)
+        k3 += 1u64
+    }
+    let ntr = 0u64
+    let mtr = 0u64
+    let ftr = 0u64
+    let vt = 0u64
+    let i2 = 0u64
+    while i2 < tree_instances_count(ti) {
+        let pl = ti.placements[i2]
+        let t2 = tree_parts_tris(build_tree(pl.species, pl.seed, pl.lod))
+        if pl.lod == LOD_FAR { ftr += t2 } else if pl.lod == LOD_MID { mtr += t2 } else { ntr += t2 }
+        vt += tree_parts_verts(build_tree(pl.species, pl.seed, pl.lod))
+        i2 += 1u64
+    }
+    out.push_str(" \"batch120\": {\"count\": ${tree_instances_count(ti)}, \"near_tris\": ${ntr}, \"mid_tris\": ${mtr}, \"far_tris\": ${ftr}, \"tris\": ${ntr + mtr + ftr}, \"verts\": ${vt}, \"groups\": ${instanced_mesh_groups(ti)}, \"card_draws\": ${card_draw_count(ti)}, \"trunk_draws\": ${trunk_draw_count(ti)}, \"bare_draws\": ${bare_skeleton_draw_count(ti)}, \"draws\": ${instanced_draw_count(ti)}},\n")
+    let tn = tree_instances_new()
+    let k4 = 0u64
+    while k4 < 120u64 {
+        tree_instances_add(mut tn, k4 % 7u64, 30000u64 + k4 * 97u64, LOD_NEAR, (k4 % 20u64).to_f64() * 6.0 - 60.0, (k4 / 20u64).to_f64() * 12.0, 1.0)
+        k4 += 1u64
+    }
+    let ntr2 = 0u64
+    let i3 = 0u64
+    while i3 < 120u64 {
+        let pl = tn.placements[i3]
+        ntr2 += tree_parts_tris(build_tree(pl.species, pl.seed, LOD_NEAR))
+        i3 += 1u64
+    }
+    out.push_str(" \"batch_near120\": {\"count\": ${tree_instances_count(tn)}, \"tris\": ${ntr2}, \"draws\": ${instanced_draw_count(tn)}},\n")
+    out.push_str(" \"anchors\": [\n")
+    let spa = 0u64
+    while spa < SPECIES_COUNT {
+        let cmin = 1000000u64
+        let cmax = 0u64
+        let bmin = 1000000u64
+        let fmax = 0.0
+        let stray = 0u64
+        let kk = 0u64
+        while kk < 24u64 {
+            let seed = 2000u64 + kk * 61u64 + spa * 17u64
+            let a = tree_anchor_stats(spa, seed)
+            let p = tree_params(spa, seed)
+            if a.clusters < cmin { cmin = a.clusters }
+            if a.clusters > cmax { cmax = a.clusters }
+            if a.branch_points < bmin { bmin = a.branch_points }
+            if p.crown_r > 1.0e-9 {
+                let fr = a.max_dist / p.crown_r
+                if fr > fmax { fmax = fr }
+            }
+            stray += a.stray
+            kk += 1u64
+        }
+        out.push_str("  {\"species\": ${spa}, \"clusters_min\": ${cmin}, \"clusters_max\": ${cmax}, \"branch_points_min\": ${bmin}, \"max_frac\": ${fmt_dec(fmax, 5)}, \"stray\": ${stray}}")
+        if spa + 1u64 < SPECIES_COUNT { out.push_str(",\n") } else { out.push_str("\n") }
+        spa += 1u64
+    }
+    out.push_str(" ],\n")
+    let rec = tree_instance_record(SPECIES_BROADLEAF, 505u64, 3.5, -2.25, 1.0)
+    out.push_str(" \"instance_sample\": {\"species\": 0, \"seed\": 505, \"x\": 3.5, \"z\": -2.25, \"scale\": 1.0, \"record\": [")
+    let j = 0u64
+    while j < 20u64 {
+        out.push_str(fmt_dec(rec[j].to_f64(), 4))
+        if j < 19u64 { out.push_str(", ") }
+        j += 1u64
+    }
+    out.push_str("]}\n}\n")
+    out.to_str() ?? "{}"
+}
+
 priv fn srgb_lin_f(v: u64) -> f32 {
     let c = v.to_f64() / 255.0
     let l = if c <= 0.04045 { c / 12.92 } else { std.f64.pow((c + 0.055) / 1.055, 2.4) }
@@ -671,6 +946,8 @@ fn main() -> u8 {
         }
         // Standalone rock surface texture (ATLAS_ROCK, 256x256 opaque).
         tsv.push_str(atlas_stats_text(ATLAS_ROCK))
+        // Dense grass-blade atlas (ATLAS_GRASS_BLADES, 512x512, 4 bands).
+        tsv.push_str(atlas_stats_text(ATLAS_GRASS_BLADES))
         let btsv = std.bytes.Bytes.new()
         btsv.push_str("kind\tid\tname\tw\th\tbytes\tpng_bytes\tsha256\tluma_min\tluma_max\tluma_mean\tseam_x_diff\tinner_x_diff\tseam_y_diff\tinner_y_diff\topaque_px\tnormal_png_bytes\tnormal_sha256\tnormal_mean_x\tnormal_mean_y\tnormal_mean_z\tnormal_std_z\tnormal_rms_xy\n")
         let b = 0u64
@@ -682,6 +959,7 @@ fn main() -> u8 {
         if !save_text("tests/fixtures/flora_bark.tsv", btsv.to_str() ?? "") { ok = false }
         if !save_text("tests/fixtures/flora_v4_measured.json", gen_measured_v4()) { ok = false }
         if !save_text("tests/fixtures/flora_v5_measured.json", gen_measured_v5()) { ok = false }
+        if !save_text("tests/fixtures/flora_v6_measured.json", gen_measured_v6()) { ok = false }
         if ok { say("flora fixtures written\n") } else { say("flora fixtures FAILED\n") }
         if ok { 0u8 } else { 1u8 }
     }
