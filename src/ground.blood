@@ -1,0 +1,357 @@
+/// Ground cover for `flora` v0.5.0: crossed-card grass tuft meshes, low-poly
+/// rock boulders and deterministic density-masked scatter into 20-float
+/// gpu3d instance records. Pure data builders (no services, no GPU); texture
+/// tiles come from the ground atlas (`ATLAS_GROUND`).
+namespace flora
+
+/// Grass tuft mesh: crossed small card clusters (2 crossed quads per cluster,
+/// 3 clusters + optional 4th = 12-16 tris), grass-blade alpha tiles from
+/// `ATLAS_GROUND`, up-biased normals, base at y = 0, ~0.30-0.65 m tall.
+pub struct GrassTuftMesh {
+    pub mesh: MeshBuf
+    pub seed: u64
+    pub atlas: u64
+}
+
+/// Rock boulder mesh: low-poly weathered boulder (80 tris), base at y = 0,
+/// planar-mapped into the rock tile of `ATLAS_GROUND` with a rock tint.
+pub struct RockMesh {
+    pub mesh: MeshBuf
+    pub seed: u64
+    pub atlas: u64
+    pub tint: [f32; 3]
+}
+
+/// Scatter environment parameters for `ground_cover_batch`.
+@derive(Copy)
+pub struct ScatterParams {
+    pub seed: u64
+    pub x0: f64
+    pub z0: f64
+    pub width: f64
+    pub depth: f64
+    pub density: f64
+    pub y0: f64
+    pub slope_x: f64
+    pub slope_z: f64
+    pub scale_min: f64
+    pub scale_max: f64
+}
+
+/// Scattered ground cover output: 20-float gpu3d-compatible instance records
+/// (model matrix + linear tint + uv_flip) for tufts and rocks plus counts.
+pub struct GroundCover {
+    pub tuft_records: Vec<f32>
+    pub tuft_count: u64
+    pub rock_records: Vec<f32>
+    pub rock_count: u64
+    pub tris_per_tuft: u64
+    pub tris_per_rock: u64
+}
+
+/// Number of triangles of `grass_tuft_mesh(seed)` (12 or 16).
+pub fn grass_tuft_tris(seed: u64) -> u64 {
+    if (hash_u(seed, 0x67A5u64, 1u64) & 1u64) == 1u64 { 16u64 } else { 12u64 }
+}
+
+/// Triangle count of `rock_mesh(seed)` (110 tris).
+pub fn rock_tris() -> u64 { 110u64 }
+
+priv fn g_normalize(x: f64, y: f64, z: f64) -> [f64; 3] {
+    let l = std.f64.sqrt(x * x + y * y + z * z)
+    if l < 1.0e-9 { [0.0, 1.0, 0.0] } else { [x / l, y / l, z / l] }
+}
+
+/// Emits one upright grass card quad centered at `(cx, cz)` spanning
+/// `width` x `height` from `base_y`, rotated around Y by `az`, with
+/// up-biased normal, atlas tile UVs (rot/flip applied) and world-stable
+/// vertex layout.
+priv fn emit_grass_quad(
+    mut m: MeshBuf,
+    cx: f64, base_y: f64, cz: f64,
+    az: f64, width: f64, height: f64,
+    tile: u64, rot: u64, flip: bool
+) -> () {
+    let ca = std.f64.cos(az)
+    let sa = std.f64.sin(az)
+    let hw = width * 0.5
+    let nrm = g_normalize(-sa, 0.62, ca)
+    let nx = nrm[0].to_f32()
+    let ny = nrm[1].to_f32()
+    let nz = nrm[2].to_f32()
+    let y0 = base_y
+    let y1 = base_y + height
+    let ax = cx - ca * hw
+    let az0 = cz - sa * hw
+    let bx = cx + ca * hw
+    let bz = cz + sa * hw
+    let ua = atlas_tile_uv(ATLAS_GROUND, tile, 0.0, 1.0, rot, flip)
+    let ub = atlas_tile_uv(ATLAS_GROUND, tile, 1.0, 1.0, rot, flip)
+    let uc = atlas_tile_uv(ATLAS_GROUND, tile, 1.0, 0.0, rot, flip)
+    let ud = atlas_tile_uv(ATLAS_GROUND, tile, 0.0, 0.0, rot, flip)
+    let ia = m.vertex(ax.to_f32(), y0.to_f32(), az0.to_f32(), nx, ny, nz, ua[0], ua[1])
+    let ib = m.vertex(bx.to_f32(), y0.to_f32(), bz.to_f32(), nx, ny, nz, ub[0], ub[1])
+    let ic = m.vertex(bx.to_f32(), y1.to_f32(), bz.to_f32(), nx, ny, nz, uc[0], uc[1])
+    let id = m.vertex(ax.to_f32(), y1.to_f32(), az0.to_f32(), nx, ny, nz, ud[0], ud[1])
+    m.indices.push(ia)
+    m.indices.push(ib)
+    m.indices.push(ic)
+    m.indices.push(ia)
+    m.indices.push(ic)
+    m.indices.push(id)
+}
+
+/// Builds a deterministic grass tuft for `seed`: 3 (or 4) crossed card
+/// clusters around the base, grass-blade alpha tiles from `ATLAS_GROUND`
+/// (bands 0-2), varied heights/widths/tilts, 12-16 tris, base at y = 0.
+pub fn grass_tuft_mesh(seed: u64) -> GrassTuftMesh {
+    let r = rng_new(seed_mix(seed, 0x67A55u64))
+    let m = mesh_new()
+    let n_cl = if (hash_u(seed, 0x67A5u64, 1u64) & 1u64) == 1u64 { 4u64 } else { 3u64 }
+    let k = 0u64
+    while k < n_cl {
+        let ang = rng_unit(mut r) * TAU
+        let rad = rng_unit(mut r) * 0.11
+        let cx = std.f64.cos(ang) * rad
+        let cz = std.f64.sin(ang) * rad
+        let az = rng_unit(mut r) * TAU
+        let width = 0.34 + 0.30 * rng_unit(mut r)
+        let height = 0.32 + 0.34 * rng_unit(mut r)
+        // Tint cluster band: lower clusters darker (tile 0), upper lighter (tiles 1-2).
+        let band = if k == 0u64 { 0u64 } else if rng_unit(mut r) < 0.5 { 1u64 } else { 2u64 }
+        let tile = atlas_tile_for_band(ATLAS_GROUND, band, 0u64)
+        let rot = rng_next(mut r) % 4u64
+        let flip = (rng_next(mut r) & 1u64) == 1u64
+        emit_grass_quad(mut m, cx, 0.0, cz, az, width, height, tile, rot, flip)
+        let az2 = az + 1.35 + rng_signed(mut r) * 0.35
+        let w2 = width * (0.82 + 0.26 * rng_unit(mut r))
+        let h2 = height * (0.86 + 0.24 * rng_unit(mut r))
+        let rot2 = rng_next(mut r) % 4u64
+        let flip2 = (rng_next(mut r) & 1u64) == 1u64
+        emit_grass_quad(mut m, cx, 0.0, cz, az2, w2, h2, tile, rot2, flip2)
+        k += 1u64
+    }
+    GrassTuftMesh { mesh: m, seed: seed, atlas: ATLAS_GROUND }
+}
+
+/// Linear RGB rock tint for `seed` (grey-brown weathering, 0.78-1.02 range).
+pub fn rock_tint(seed: u64) -> [f32; 3] {
+    let u0 = hash_unit(seed, 0x70CCu64, 1u64)
+    let u1 = hash_unit(seed, 0x70CCu64, 2u64)
+    let u2 = hash_unit(seed, 0x70CCu64, 3u64)
+    [
+        (0.84 + 0.18 * u0).to_f32(),
+        (0.82 + 0.16 * u1).to_f32(),
+        (0.78 + 0.18 * u2).to_f32()
+    ]
+}
+
+/// Builds a deterministic low-poly weathered boulder (110 tris) for `seed`:
+/// 10 sides x 5 displaced bands + apex cap, base ring at y = 0, flat-shaded
+/// outward normals, seamless azimuthal texture mapping into the rock tile
+/// (tile 3) of `ATLAS_GROUND` and a rock tint. Boulders are ~0.8-1.4 m
+/// across and ~0.4-0.8 m tall.
+pub fn rock_mesh(seed: u64) -> RockMesh {
+    let r = rng_new(seed_mix(seed, 0x70CCu64))
+    let m = mesh_new()
+    let rad = 0.42 + 0.30 * rng_unit(mut r)
+    let h = 0.42 + 0.42 * rng_unit(mut r)
+    let sides = 10u64
+    let nrings = 6u64
+    let ys: [f64; 6] = [0.0, 0.10 * h, 0.28 * h, 0.50 * h, 0.72 * h, 0.90 * h]
+    let rs: [f64; 6] = [0.88, 1.0, 0.98, 0.86, 0.66, 0.38]
+    let nverts = nrings * sides + 1u64
+    let verts = Vec.with_capacity<geom.Vec3>(nverts)
+    let uvs = Vec.with_capacity<[f32; 2]>(nverts)
+    let k = 0u64
+    while k < nrings {
+        let j = 0u64
+        while j < sides {
+            let a = j.to_f64() / sides.to_f64() * TAU
+            let rr = rad * rs[k] * (0.82 + 0.32 * rng_unit(mut r))
+            let yy = ys[k] + if k == 0u64 { 0.0 } else { (rng_unit(mut r) - 0.5) * h * 0.10 }
+            let pv = geom.Vec3.new(std.f64.cos(a) * rr, if yy < 0.0 { 0.0 } else { yy }, std.f64.sin(a) * rr)
+            verts.push(pv)
+            let s = 0.06 + 0.88 * (0.5 - 0.5 * std.f64.cos(a))
+            let t = 0.94 - 0.86 * ((if yy < 0.0 { 0.0 } else { yy }) / h)
+            uvs.push(atlas_tile_uv(ATLAS_GROUND, 3u64, s, t, 0u64, false))
+            j += 1u64
+        }
+        k += 1u64
+    }
+    let apex = geom.Vec3.new((rng_unit(mut r) - 0.5) * rad * 0.22, h, (rng_unit(mut r) - 0.5) * rad * 0.22)
+    verts.push(apex)
+    uvs.push(atlas_tile_uv(ATLAS_GROUND, 3u64, 0.5, 0.08, 0u64, false))
+    let apex_i = nrings * sides
+    let center = geom.Vec3.new(0.0, h * 0.45, 0.0)
+    let mb = mesh_new()
+    let ring = 0u64
+    while ring + 1u64 < nrings {
+        let j = 0u64
+        while j < sides {
+            let jn = (j + 1u64) % sides
+            let a0 = verts[ring * sides + j]
+            let a1 = verts[ring * sides + jn]
+            let b0 = verts[(ring + 1u64) * sides + j]
+            let b1 = verts[(ring + 1u64) * sides + jn]
+            let ua0 = uvs[ring * sides + j]
+            let ua1 = uvs[ring * sides + jn]
+            let ub0 = uvs[(ring + 1u64) * sides + j]
+            let ub1 = uvs[(ring + 1u64) * sides + jn]
+            let midp = a0.add(a1).add(b0).add(b1).scale(0.25)
+            let desired = midp.sub(center)
+            mb.oriented_tri(a0, b0, b1, desired, ua0, ub0, ub1)
+            mb.oriented_tri(a0, b1, a1, desired, ua0, ub1, ua1)
+            j += 1u64
+        }
+        ring += 1u64
+    }
+    let top_ring = nrings - 1u64
+    let u_ap = uvs[apex_i]
+    let j2 = 0u64
+    while j2 < sides {
+        let jn = (j2 + 1u64) % sides
+        let a0 = verts[top_ring * sides + j2]
+        let a1 = verts[top_ring * sides + jn]
+        let ua0 = uvs[top_ring * sides + j2]
+        let ua1 = uvs[top_ring * sides + jn]
+        let midp = a0.add(a1).add(apex).scale(1.0 / 3.0)
+        mb.oriented_tri(a0, apex, a1, midp.sub(center), ua0, u_ap, ua1)
+        j2 += 1u64
+    }
+    let _ = m
+    RockMesh { mesh: mb, seed: seed, atlas: ATLAS_GROUND, tint: rock_tint(seed) }
+}
+
+/// 1D periodic-ish value noise at world `(x, z)` with `cells` per metre.
+priv fn scatter_noise(x: f64, z: f64, inv_cell: f64, seed: u64) -> f64 {
+    let fx = x * inv_cell
+    let fz = z * inv_cell
+    let xi = std.f64.floor(fx).to_i64()
+    let zi = std.f64.floor(fz).to_i64()
+    let tx = fx - xi.to_f64()
+    let tz = fz - zi.to_f64()
+    let ux = tx * tx * (3.0 - 2.0 * tx)
+    let uz = tz * tz * (3.0 - 2.0 * tz)
+    let h00 = hash_unit(xi.to_u64().wrapping_mul(0x9E3779B9u64), zi.to_u64().wrapping_mul(0x85EBCA6Bu64), seed)
+    let h10 = hash_unit((xi + 1i64).to_u64().wrapping_mul(0x9E3779B9u64), zi.to_u64().wrapping_mul(0x85EBCA6Bu64), seed)
+    let h01 = hash_unit(xi.to_u64().wrapping_mul(0x9E3779B9u64), (zi + 1i64).to_u64().wrapping_mul(0x85EBCA6Bu64), seed)
+    let h11 = hash_unit((xi + 1i64).to_u64().wrapping_mul(0x9E3779B9u64), (zi + 1i64).to_u64().wrapping_mul(0x85EBCA6Bu64), seed)
+    let top = h00 + (h10 - h00) * ux
+    let bot = h01 + (h11 - h01) * ux
+    top + (bot - top) * uz
+}
+
+/// Density mask in `[0, 1]` for the scatter: two octaves of value noise
+/// (patchy clumps and bare gaps).
+pub fn ground_density_at(x: f64, z: f64, seed: u64) -> f64 {
+    let a = scatter_noise(x, z, 0.085, seed_mix(seed, 0xD315u64))
+    let b = scatter_noise(x, z, 0.31, seed_mix(seed, 0xD316u64))
+    let v = 0.62 * a + 0.38 * b
+    let c = (v - 0.25) / 0.55
+    if c < 0.0 { 0.0 } else if c > 1.0 { 1.0 } else { c }
+}
+
+/// Appends one 20-float ground-cover instance record for a prop at `(x, y, z)`
+/// with yaw, uniform scale `s`, tint and uv_flip: column-major
+/// `translate(x,y,z) * rotate_y(yaw) * scale(s)` + tint RGB + flip.
+priv fn push_ground_record(
+    mut out: Vec<f32>,
+    x: f64, y: f64, z: f64, yaw: f64, s: f64,
+    tint: [f32; 3], flip: bool
+) -> () {
+    let t = geom.Mat4.translation(geom.Vec3.new(x, y, z))
+    let r = geom.Mat4.rotation_y(yaw.to_f32())
+    let sc = geom.Mat4.scale(geom.Vec3.new(s, s, s))
+    let m = geom.Mat4.mul(t, geom.Mat4.mul(r, sc))
+    let i = 0u64
+    while i < 16u64 {
+        out.push(m.m[i])
+        i += 1u64
+    }
+    out.push(tint[0])
+    out.push(tint[1])
+    out.push(tint[2])
+    out.push(if flip { 1.0f32 } else { 0.0f32 })
+}
+
+/// Scatters ground cover over the rectangle `[x0, x0+width] x [z0, z0+depth]`
+/// on the ground plane `y(x, z) = y0 + slope_x*(x - x0) + slope_z*(z - z0)`
+/// (pass slope 0 for flat; for a terrain callback, offset each record's
+/// column-major translation `m[12..14]` afterwards by `height_at(x, z)`).
+/// A jittered grid on `cell = 0.85 m` is gated by `density` (0..1) times
+/// `ground_density_at` (patchy mask); each accepted tuft gets a random yaw,
+/// scale in `[scale_min, scale_max]` and green-linear tint around 1. Rocks
+/// are a sparser deterministic subset (about `density * 0.06` per cell) with
+/// `rock_tint`. Returns 20-float instance records for
+/// `grass_tuft_mesh` / `rock_mesh` (instance the mesh for every record; tris
+/// per tuft 12-16 (budget 16), per rock 110, so 500 tufts ≤ 8k tris).
+pub fn ground_cover_batch(
+    seed: u64,
+    x0: f64, z0: f64,
+    width: f64, depth: f64,
+    density: f64,
+    y0: f64, slope_x: f64, slope_z: f64,
+    scale_min: f64, scale_max: f64
+) -> GroundCover {
+    let tuft_records = Vec.with_capacity<f32>(0u64)
+    let rock_records = Vec.with_capacity<f32>(0u64)
+    let tuft_count = 0u64
+    let rock_count = 0u64
+    if width <= 0.0 || depth <= 0.0 { return GroundCover { tuft_records: tuft_records, tuft_count: 0u64, rock_records: rock_records, rock_count: 0u64, tris_per_tuft: 16u64, tris_per_rock: 110u64 } }
+    let dens = if density < 0.0 { 0.0 } else if density > 1.0 { 1.0 } else { density }
+    let s_lo = if scale_min < 0.2 { 0.2 } else { scale_min }
+    let s_hi = if scale_max < s_lo { s_lo } else { scale_max }
+    let cell = 0.85
+    let nx = std.f64.ceil(width / cell).to_u64()
+    let nz = std.f64.ceil(depth / cell).to_u64()
+    let gi = 0u64
+    while gi < nx {
+        let gj = 0u64
+        while gj < nz {
+            let cseed = hash_u(seed, gi, gj)
+            let r = rng_new(cseed)
+            let cx = x0 + (gi.to_f64() + rng_unit(mut r)) * cell
+            let cz = z0 + (gj.to_f64() + rng_unit(mut r)) * cell
+            if cx <= x0 + width && cz <= z0 + depth {
+                let mask = ground_density_at(cx, cz, seed)
+                let accept = rng_unit(mut r)
+                if accept < dens * (0.20 + 0.80 * mask) {
+                    let y = y0 + slope_x * (cx - x0) + slope_z * (cz - z0)
+                    let yaw = rng_unit(mut r) * TAU
+                    let sc = s_lo + (s_hi - s_lo) * rng_unit(mut r)
+                    let u_t = hash_unit(cseed, 0x6A55u64, 1u64)
+                    let u_b = hash_unit(cseed, 0x6A55u64, 2u64)
+                    let tint: [f32; 3] = [
+                        (0.92 + 0.14 * u_t + 0.06 * mask).to_f32(),
+                        (0.96 + 0.10 * u_b + 0.05 * mask).to_f32(),
+                        (0.86 + 0.12 * u_t).to_f32()
+                    ]
+                    let flip = (cseed & 1u64) == 1u64
+                    push_ground_record(mut tuft_records, cx, y, cz, yaw, sc, tint, flip)
+                    tuft_count += 1u64
+                    // Sparse rocks on a separate hash stream.
+                    let rock_u = hash_unit(cseed, 0x70CCu64, 9u64)
+                    if rock_u < dens * 0.075 {
+                        let rx = cx + (rng_signed(mut r)) * 0.6
+                        let rz = cz + (rng_signed(mut r)) * 0.6
+                        let ry = y0 + slope_x * (rx - x0) + slope_z * (rz - z0)
+                        let rs = 0.55 + 0.75 * hash_unit(cseed, 0x70CCu64, 4u64)
+                        let ryaw = hash_unit(cseed, 0x70CCu64, 5u64) * TAU
+                        let rflip = (hash_u(cseed, 0x70CCu64, 6u64) & 1u64) == 1u64
+                        let rtint = rock_tint(hash_u(cseed, 0x70CCu64, 7u64))
+                        push_ground_record(mut rock_records, rx, ry, rz, ryaw, rs, rtint, rflip)
+                        rock_count += 1u64
+                    }
+                }
+            }
+            gj += 1u64
+        }
+        gi += 1u64
+    }
+    GroundCover {
+        tuft_records: tuft_records, tuft_count: tuft_count,
+        rock_records: rock_records, rock_count: rock_count,
+        tris_per_tuft: 16u64, tris_per_rock: 110u64
+    }
+}

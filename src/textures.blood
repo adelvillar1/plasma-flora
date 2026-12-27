@@ -1,26 +1,42 @@
-/// Procedural foliage textures for `flora` v0.4.0: RGBA8 leaf-cluster atlases
-/// (transparent background, cutout alpha) and vertically tileable species bark
-/// textures. Pure pixel code: deterministic from `(kind, tile)`, no services,
-/// no GPU. PNG encoding goes through the pure `png` library.
+/// Procedural foliage/ground textures for `flora` v0.5.0: RGBA8 leaf-cluster
+/// atlases (transparent background, cutout alpha, 4 shade bands baked per tile
+/// row/column), seasonal spring variants, a ground atlas (grass blades +
+/// rock), and 512x1024 tileable species bark albedo + tangent-space normal
+/// maps. Pure pixel code: deterministic from `(kind, tile)`, no services, no
+/// GPU. PNG encoding goes through the pure `png` library.
 ///
-/// Atlas layout: fixed 256 px tiles; 1024² atlases are 4x4 tiles (16 variants),
-/// 512² atlases are 2x2 tiles (4 variants). Tile rows run top-to-bottom in
+/// Atlas layout: fixed 256 px tiles. 1024² atlases are 4x4 tiles (4 variant
+/// rows x 4 shade-band columns); 512² atlases are 2x2 tiles (1 variant x 4
+/// shade bands; the ground atlas is 3 grass-band tiles + 1 rock tile).
+/// `tile % 4` is the shade band baked into that tile's pixels (sRGB band
+/// factors 0.72 / 0.88 / 1.00 / 1.12), so a card mesh mixing any tiles draws
+/// in one pass instead of one draw per band. Tile rows run top-to-bottom in
 /// texture space (v = 0 is the top row), matching gpu3d / PNG upload.
+///
+/// Anti-halo: every tile is painted inside a 6 px alpha-free border, edge
+/// alpha is dithered with deterministic hash noise, and RGB is dilated 2 px
+/// into transparent texels (straight-alpha colour bleed) so filtering/mips
+/// never sample black next to a leaf.
 namespace flora
 
 // ---------------------------------------------------------------- texture ids
 
-/// Leaf atlas kinds (texture keys returned by `textures_for`).
+/// Leaf/ground atlas kinds (texture keys returned by `textures_for`).
 pub const ATLAS_BROADLEAF: u64 = 0
 pub const ATLAS_MAPLE: u64 = 1
 pub const ATLAS_CONIFER: u64 = 2
 pub const ATLAS_OVATE: u64 = 3
 pub const ATLAS_PINE: u64 = 4
 pub const ATLAS_SHRUB: u64 = 5
+/// Spring (light yellow-green) seasonal variants.
+pub const ATLAS_BROADLEAF_SPRING: u64 = 6
+pub const ATLAS_MAPLE_SPRING: u64 = 7
+/// Ground-cover atlas: tiles 0..2 grass blade bands, tile 3 rock surface.
+pub const ATLAS_GROUND: u64 = 8
 /// Sentinel leaf-atlas key for species with no foliage (`SPECIES_BARE`).
-pub const ATLAS_NONE: u64 = 6
-/// Number of leaf atlases (0..ATLAS_COUNT-1).
-pub const ATLAS_COUNT: u64 = 6
+pub const ATLAS_NONE: u64 = 9
+/// Number of atlases (0..ATLAS_COUNT-1).
+pub const ATLAS_COUNT: u64 = 9
 
 /// Bark texture kinds.
 pub const BARK_BROADLEAF: u64 = 0
@@ -32,19 +48,28 @@ pub const BARK_BARE: u64 = 5
 /// Number of bark textures (0..BARK_COUNT-1).
 pub const BARK_COUNT: u64 = 6
 
-/// Tile edge in pixels for every leaf atlas.
+/// Tile edge in pixels for every atlas.
 pub const ATLAS_TILE: u64 = 256
-/// Bark texture dimensions (256 wide x 512 tall, periodic in both axes).
-pub const BARK_W: u64 = 256
-pub const BARK_H: u64 = 512
+/// Bark texture dimensions (512 wide x 1024 tall, periodic in both axes).
+pub const BARK_W: u64 = 512
+pub const BARK_H: u64 = 1024
 /// World metres covered by one vertical bark texture repeat.
 pub const BARK_V_M: f64 = 1.45
-/// Number of foliage shade bands carried by card meshes (0..3 darkest→lightest).
+/// Number of foliage shade bands carried by card meshes (0..3 darkest→lightest)
+/// and baked into atlas tile colours.
 pub const CARD_SHADE_COUNT: u64 = 4
+/// Per-tile sRGB brightness factors for bands 0..3 (baked into atlas tiles).
+pub const ATLAS_BAND_FACTORS: [f64; 4] = [0.72, 0.88, 1.0, 1.12]
+/// Alpha-free border in px kept around every atlas tile.
+pub const ATLAS_EDGE_PAD: u64 = 6
+/// RGB bleed radius (px) into transparent texels.
+pub const ATLAS_DILATE_R: u64 = 2
+/// Fresh alphátile count: exact opaque threshold for cutout sampling.
+pub const ATLAS_CUTOFF: u8 = 128
 
 // ---------------------------------------------------------------- texture types
 
-/// RGBA8 leaf-cluster atlas with transparent background (cutout alpha: RGB is
+/// RGBA8 leaf/ground atlas with transparent background (cutout alpha: RGB is
 /// straight sRGB, alpha is linear 0..255). `tiles_x * tiles_y` tiles of 256 px.
 pub struct LeafAtlas {
     pub kind: u64
@@ -55,13 +80,29 @@ pub struct LeafAtlas {
     pub rgba: Vec<u8>
 }
 
-/// RGBA8 opaque bark texture (straight sRGB, alpha 255), 256x512, tileable in
-/// both axes (periodic noise + wrapped overlays).
+/// RGBA8 opaque bark albedo texture (straight sRGB, alpha 255), 512x1024,
+/// tileable in both axes (periodic noise + wrapped overlays).
 pub struct BarkTex {
     pub kind: u64
     pub w: u64
     pub h: u64
     pub rgba: Vec<u8>
+}
+
+/// RGBA8 bark tangent-space normal map: RGB = `n * 0.5 + 0.5` linear
+/// (upload with `srgb = false`), alpha 255, 512x1024, periodic in both axes.
+pub struct BarkNormal {
+    pub kind: u64
+    pub w: u64
+    pub h: u64
+    pub rgba: Vec<u8>
+}
+
+/// Bark albedo + normal pair built together.
+pub struct BarkSet {
+    pub kind: u64
+    pub albedo: BarkTex
+    pub normal: BarkNormal
 }
 
 /// Tile count of an atlas (`tiles_x * tiles_y`).
@@ -73,7 +114,7 @@ pub fn LeafAtlas.tile_count(a: LeafAtlas) -> u64 {
 /// top-left), inset by 1 px against filter bleed into neighbouring tiles.
 /// Out-of-range tiles wrap modulo the tile count; unknown kinds clamp to 0.
 pub fn atlas_tile_rect(kind: u64, tile: u64) -> [f32; 4] {
-    let k = if kind < ATLAS_COUNT { kind } else { ATLAS_BROADLEAF }
+    let k = if kind < ATLAS_COUNT { kind } else { 0u64 }
     let d = atlas_dims(k)
     let w = d[0]
     let h = d[1]
@@ -152,27 +193,58 @@ pub fn BarkTex.pixel(b: BarkTex, x: u64, y: u64) -> [u8; 4] {
     [b.rgba[at], b.rgba[at + 1u64], b.rgba[at + 2u64], b.rgba[at + 3u64]]
 }
 
+/// RGBA bytes at pixel `(x, y)` of a BarkNormal (out-of-range → flat).
+pub fn BarkNormal.pixel(n: BarkNormal, x: u64, y: u64) -> [u8; 4] {
+    if x >= n.w || y >= n.h { return [128u8, 128u8, 255u8, 255u8] }
+    let at = (y * n.w + x) * 4u64
+    [n.rgba[at], n.rgba[at + 1u64], n.rgba[at + 2u64], n.rgba[at + 3u64]]
+}
+
+/// Shade band (0..3) baked into atlas tile `tile` (`tile % 4`).
+pub fn atlas_tile_band(tile: u64) -> u64 { tile % CARD_SHADE_COUNT }
+
+/// Number of distinct art variants per shade band in atlas `kind`
+/// (`tile_count / 4`; 4 for 1024² atlases, 1 for 512² atlases).
+pub fn atlas_band_variants(kind: u64) -> u64 {
+    let d = atlas_dims(kind)
+    let n = d[2] * d[3]
+    n / CARD_SHADE_COUNT
+}
+
+/// Deterministic atlas tile for shade `band` (0..3, clamped) and variant
+/// `variant` (wraps modulo `atlas_band_variants`): `band + 4 * variant`.
+pub fn atlas_tile_for_band(kind: u64, band: u64, variant: u64) -> u64 {
+    let b = if band > 3u64 { 3u64 } else { band }
+    let v = atlas_band_variants(kind)
+    let vv = if v == 0u64 { 0u64 } else { variant % v }
+    b + vv * CARD_SHADE_COUNT
+}
+
 /// Byte size of one atlas (`w * h * 4`).
 pub fn leaf_atlas_bytes(kind: u64) -> u64 {
     let d = atlas_dims(kind)
     d[0] * d[1] * 4u64
 }
 
-/// Byte size of one bark texture (`256 * 512 * 4`).
+/// Byte size of one bark albedo texture (`512 * 1024 * 4`).
 pub fn bark_bytes() -> u64 { BARK_W * BARK_H * 4u64 }
+
+/// Byte size of one bark normal map (`512 * 1024 * 4`).
+pub fn bark_normal_bytes() -> u64 { BARK_W * BARK_H * 4u64 }
 
 /// `[w, h, tiles_x, tiles_y]` for atlas `kind` (unknown kinds clamp to 0).
 pub fn atlas_dims(kind: u64) -> [u64; 4] {
     let k = if kind < ATLAS_COUNT { kind } else { 0u64 }
-    if k == ATLAS_BROADLEAF || k == ATLAS_MAPLE || k == ATLAS_CONIFER {
+    if k == ATLAS_BROADLEAF || k == ATLAS_MAPLE || k == ATLAS_CONIFER || k == ATLAS_BROADLEAF_SPRING {
         [1024u64, 1024u64, 4u64, 4u64]
     } else {
         [512u64, 512u64, 2u64, 2u64]
     }
 }
 
-/// Total bytes for all 6 leaf atlases + all 6 bark textures (one instance of
-/// each texture kind; a consumer need only upload the species it draws).
+/// Total bytes for all 9 atlases + all 6 bark albedo + 6 bark normal maps
+/// (one instance of each texture kind; a consumer need only upload the
+/// species it draws).
 pub fn texture_memory_total() -> u64 {
     let t = 0u64
     let k = 0u64
@@ -180,18 +252,25 @@ pub fn texture_memory_total() -> u64 {
         t += leaf_atlas_bytes(k)
         k += 1u64
     }
-    t + BARK_COUNT * bark_bytes()
+    t + BARK_COUNT * (bark_bytes() + bark_normal_bytes())
 }
 
-/// PNG-encodes leaf atlas `kind` (8-bit RGBA, straight alpha) via `png.encode`.
+/// PNG-encodes leaf/ground atlas `kind` (8-bit RGBA, straight alpha) via
+/// `png.encode`.
 pub fn leaf_atlas_png(kind: u64) -> Vec<u8> {
     let a = leaf_atlas(kind)
     png.encode(png.Image { w: a.w, h: a.h, rgba: a.rgba.clone() })
 }
 
-/// PNG-encodes bark texture `kind` (8-bit RGBA opaque) via `png.encode`.
+/// PNG-encodes bark albedo `kind` (8-bit RGBA opaque) via `png.encode`.
 pub fn bark_png(kind: u64) -> Vec<u8> {
     let b = bark_texture(kind)
+    png.encode(png.Image { w: b.w, h: b.h, rgba: b.rgba.clone() })
+}
+
+/// PNG-encodes bark normal map `kind` (8-bit RGBA opaque) via `png.encode`.
+pub fn bark_normal_png(kind: u64) -> Vec<u8> {
+    let b = bark_normal(kind)
     png.encode(png.Image { w: b.w, h: b.h, rgba: b.rgba.clone() })
 }
 
@@ -467,15 +546,19 @@ priv fn draw_segment(
 
 /// Leaf colour palette for atlas kind `pal` (0 oak broadleaf, 1 maple,
 /// 2 ovate/columnar, 3 shrub): green with per-leaf variation, occasional
-/// yellow and dry-brown leaves.
-priv fn leaf_colour(mut rng: Rng, pal: u64) -> [f64; 3] {
+/// yellow and dry-brown leaves (rarer in spring), lighter yellow-green in
+/// spring.
+priv fn leaf_colour(mut rng: Rng, pal: u64, spring: bool) -> [f64; 3] {
     let u = rng_unit(mut rng)
     let v = rng_unit(mut rng)
     let w = rng_unit(mut rng)
-    if u < 0.010 {
-        [154.0 + 20.0 * v, 144.0 + 16.0 * w, 78.0 + 12.0 * v]
-    } else if u < 0.030 {
-        [104.0 + 16.0 * v, 92.0 + 12.0 * w, 60.0 + 10.0 * v]
+    let dry_hi = if spring { 0.006 } else { 0.014 }
+    let yellow_hi = if spring { 0.020 } else { 0.036 }
+    let c0: [f64; 3] = [0.0, 0.0, 0.0]
+    let c: [f64; 3] = if u < dry_hi {
+        [148.0 + 20.0 * v, 136.0 + 16.0 * w, 74.0 + 12.0 * v]
+    } else if u < yellow_hi {
+        [116.0 + 18.0 * v, 122.0 + 14.0 * w, 58.0 + 10.0 * v]
     } else if pal == 1u64 {
         let k = 0.84 + 0.34 * v
         [88.0 * k + 12.0 * w, 122.0 * k + 6.0 * v, 56.0 * k]
@@ -489,9 +572,15 @@ priv fn leaf_colour(mut rng: Rng, pal: u64) -> [f64; 3] {
         let k = 0.82 + 0.36 * v
         [76.0 * k + 10.0 * w, 114.0 * k + 8.0 * v, 58.0 * k + 4.0 * w]
     }
+    let _ = c0
+    if spring {
+        [c[0] * 1.16 + 8.0, c[1] * 1.10 + 6.0, c[2] * 0.92]
+    } else {
+        c
+    }
 }
 
-// ---------------------------------------------------------------- leaf tiles
+// ---------------------------------------------------------------- tile painting
 
 priv fn dist2d(ax: f64, ay: f64, bx: f64, by: f64) -> f64 {
     let dx = ax - bx
@@ -499,8 +588,8 @@ priv fn dist2d(ax: f64, ay: f64, bx: f64, by: f64) -> f64 {
     std.f64.sqrt(dx * dx + dy * dy)
 }
 
-/// Clamp leaf length so the tip stays inside a disc of radius `max_r` around
-/// `(cx, cy)` (margin from the tile border).
+/// Clamp leaf/blade length so the tip stays inside a disc of radius `max_r`
+/// around `(cx, cy)` (margin from the tile border).
 priv fn fit_len(bx: f64, by: f64, ang: f64, len: f64, max_r: f64) -> f64 {
     let tx = bx + std.f64.cos(ang) * len - 128.0
     let ty = by + std.f64.sin(ang) * len - 128.0
@@ -508,213 +597,196 @@ priv fn fit_len(bx: f64, by: f64, ang: f64, len: f64, max_r: f64) -> f64 {
     if d <= max_r { len } else { len * (max_r / d) }
 }
 
-/// Oak-like lobed broadleaf spray: a diagonal twig with two side twigs and
-/// 13–17 lobed leaves attached along the twigs (not a radial rosette), dense
-/// centre, ragged outer silhouette, all inside the 256 px tile.
-priv fn fill_tile_broadleaf(mut b: Vec<u8>, tile: u64) -> () {
-    let r = rng_new(hash_u(0x0A4B1001u64, tile, 7u64))
-    // Main twig diagonal across the tile with two side twigs.
-    let sx = 58.0 + rng_signed(mut r) * 16.0
-    let sy = 236.0 + rng_signed(mut r) * 6.0
-    let ex = 178.0 + rng_signed(mut r) * 16.0
-    let ey = 42.0 + rng_signed(mut r) * 14.0
-    let mx = (sx + ex) * 0.5 + rng_signed(mut r) * 14.0
-    let my = (sy + ey) * 0.5 + rng_signed(mut r) * 10.0
-    let t_ang = std.f64.atan2(ey - sy, ex - sx)
-    draw_segment(mut b, sx, sy, mx, my, 2.2, 1.7, 70.0, 60.0, 44.0)
-    draw_segment(mut b, mx, my, ex, ey, 1.7, 1.0, 70.0, 60.0, 44.0)
-    let tw1 = mx + rng_signed(mut r) * 8.0
-    let tw1y = my + rng_signed(mut r) * 8.0
-    let dir1 = t_ang + 0.95 + rng_signed(mut r) * 0.25
-    let l1 = 42.0 + 16.0 * rng_unit(mut r)
-    let e1x = tw1 + std.f64.cos(dir1) * l1
-    let e1y = tw1y + std.f64.sin(dir1) * l1
-    draw_segment(mut b, tw1, tw1y, e1x, e1y, 1.5, 0.7, 68.0, 58.0, 42.0)
-    let tw2x = cbez(v3(sx, sy, 0.0), v3(mx, my, 0.0), v3(ex, ey, 0.0), 0.62).x
-    let tw2y = cbez(v3(sx, sy, 0.0), v3(mx, my, 0.0), v3(ex, ey, 0.0), 0.62).y
-    let dir2 = t_ang - 0.95 + rng_signed(mut r) * 0.25
-    let l2 = 40.0 + 16.0 * rng_unit(mut r)
-    let e2x = tw2x + std.f64.cos(dir2) * l2
-    let e2y = tw2y + std.f64.sin(dir2) * l2
-    draw_segment(mut b, tw2x, tw2y, e2x, e2y, 1.5, 0.7, 68.0, 58.0, 42.0)
+/// Cubic bezier point for 2D points packed as `geom.Vec3(x, y, 0)`.
+priv fn cbez2(a: geom.Vec3, m: geom.Vec3, e: geom.Vec3, s: f64) -> geom.Vec3 {
+    let s1 = 1.0 - s
+    geom.Vec3.new(
+        a.x * s1 * s1 + m.x * 2.0 * s1 * s + e.x * s * s,
+        a.y * s1 * s1 + m.y * 2.0 * s1 * s + e.y * s * s,
+        0.0
+    )
+}
 
-    // Leaves along the main twig (alternating sides).
-    let n_main = 10u64 + (rng_unit(mut r) * 2.0).to_u64()
+/// Draws one foliage sprig: a curved twig from `(sx, sy)` to `(ex, ey)` with
+/// two lateral sub-twigs and leaves along the twig and its sub-twigs.
+/// `leaf_kind`: 0 simple ovate leaf (`shape` arg selects profile), 1 oak lobed
+/// (profile 1), 2 maple palmate, 3 shrub small simple. Returns the leaf count
+/// painted. Leaf angles fan out from the twig direction; lengths clamped to a
+/// 104 px disc so the 6 px tile border stays clear.
+priv fn sprig(
+    mut b: Vec<u8>, mut r: Rng,
+    sx: f64, sy: f64, ex: f64, ey: f64,
+    leaf_kind: u64, shape: u64, pal: u64,
+    n_leaves: u64, len_lo: f64, len_hi: f64, hw_lo: f64, hw_hi: f64,
+    spring: bool, twig_w: f64
+) -> () {
+    let mx = (sx + ex) * 0.5 + rng_signed(mut r) * 12.0
+    let my = (sy + ey) * 0.5 + rng_signed(mut r) * 10.0
+    let a3 = geom.Vec3.new(sx, sy, 0.0)
+    let m3 = geom.Vec3.new(mx, my, 0.0)
+    let e3 = geom.Vec3.new(ex, ey, 0.0)
+    let base_ang = std.f64.atan2(ey - sy, ex - sx)
+    draw_segment(mut b, sx, sy, mx, my, twig_w, twig_w * 0.78, 74.0, 62.0, 42.0)
+    draw_segment(mut b, mx, my, ex, ey, twig_w * 0.78, twig_w * 0.40, 74.0, 62.0, 42.0)
+    // Lateral sub-twigs at 0.34 and 0.68 of the main twig.
+    let sub_t: [f64; 2] = [0.34, 0.68]
+    let si = 0u64
+    while si < 2u64 {
+        let t = sub_t[si]
+        let p = cbez2(a3, m3, e3, t)
+        let side = if si == 0u64 { 1.0 } else { -1.0 }
+        let sa = base_ang + side * (0.62 + 0.42 * rng_unit(mut r))
+        let sl = (36.0 + 22.0 * rng_unit(mut r)) * (1.0 - 0.25 * t)
+        let se = geom.Vec3.new(p.x + std.f64.cos(sa) * sl, p.y + std.f64.sin(sa) * sl, 0.0)
+        let sm = geom.Vec3.new((p.x + se.x) * 0.5 + rng_signed(mut r) * 5.0, (p.y + se.y) * 0.5 + rng_signed(mut r) * 5.0, 0.0)
+        draw_segment(mut b, p.x, p.y, sm.x, sm.y, twig_w * 0.62, twig_w * 0.44, 72.0, 60.0, 42.0)
+        draw_segment(mut b, sm.x, sm.y, se.x, se.y, twig_w * 0.44, twig_w * 0.22, 72.0, 60.0, 42.0)
+        let ns = 4u64 + (rng_unit(mut r) * 3.0).to_u64()
+        let k = 0u64
+        while k < ns {
+            let st = (k.to_f64() + 0.7) / ns.to_f64()
+            let pt = cbez2(p, sm, se, st)
+            let sd = if k % 2u64 == 0u64 { 1.0 } else { -1.0 }
+            let la = sa + sd * (0.62 + 0.55 * rng_unit(mut r)) + rng_signed(mut r) * 0.14
+            let len0 = len_lo + (len_hi - len_lo) * rng_unit(mut r)
+            let len = fit_len(pt.x, pt.y, la, len0, 104.0)
+            if len >= 12.0 {
+                let c = leaf_colour(mut r, pal, spring)
+                if leaf_kind == 2u64 {
+                    draw_maple_leaf(mut b, pt.x, pt.y, la, len, c[0], c[1], c[2], 0.92 + 0.14 * rng_unit(mut r), mut r)
+                } else {
+                    draw_leaf(mut b, pt.x, pt.y, la, len, hw_lo + (hw_hi - hw_lo) * rng_unit(mut r), shape, c[0], c[1], c[2], 0.92 + 0.14 * rng_unit(mut r), 14.0)
+                }
+            }
+            k += 1u64
+        }
+        si += 1u64
+    }
+    // Leaves along the main twig (alternating sides, slightly smaller at tip).
     let i = 0u64
-    while i < n_main {
-        let s = (i.to_f64() + 0.6) / n_main.to_f64()
-        let px = cbez(v3(sx, sy, 0.0), v3(mx, my, 0.0), v3(ex, ey, 0.0), s).x
-        let py = cbez(v3(sx, sy, 0.0), v3(mx, my, 0.0), v3(ex, ey, 0.0), s).y
+    while i < n_leaves {
+        let t = (i.to_f64() + 0.55) / n_leaves.to_f64()
+        let pt = cbez2(a3, m3, e3, t)
         let side = if i % 2u64 == 0u64 { 1.0 } else { -1.0 }
-        let la = t_ang + side * (0.62 + 0.55 * rng_unit(mut r)) + rng_signed(mut r) * 0.16
-        let len = fit_len(px, py, la, 52.0 + 24.0 * rng_unit(mut r), 106.0)
-        let hw = 14.0 + 6.5 * rng_unit(mut r)
-        let c = leaf_colour(mut r, 0u64)
-        draw_leaf(mut b, px, py, la, len, hw, 1u64, c[0], c[1], c[2], 0.94 + 0.14 * rng_unit(mut r), 15.0 + 4.0 * rng_unit(mut r))
+        let la = base_ang + side * (0.66 + 0.52 * rng_unit(mut r)) + rng_signed(mut r) * 0.12
+        let len0 = (len_lo + (len_hi - len_lo) * rng_unit(mut r)) * (0.86 + 0.24 * (1.0 - t * 0.5))
+        let len = fit_len(pt.x, pt.y, la, len0, 104.0)
+        if len >= 12.0 {
+            let c = leaf_colour(mut r, pal, spring)
+            if leaf_kind == 2u64 {
+                draw_maple_leaf(mut b, pt.x, pt.y, la, len, c[0], c[1], c[2], 0.94 + 0.14 * rng_unit(mut r), mut r)
+            } else {
+                draw_leaf(mut b, pt.x, pt.y, la, len, hw_lo + (hw_hi - hw_lo) * rng_unit(mut r), shape, c[0], c[1], c[2], 0.92 + 0.14 * rng_unit(mut r), 14.0)
+            }
+        }
+        // A small companion leaf on the opposite side keeps the twig dense.
+        if leaf_kind != 2u64 && rng_unit(mut r) < 0.55 {
+            let la2 = base_ang - side * (0.72 + 0.50 * rng_unit(mut r)) + rng_signed(mut r) * 0.12
+            let len2 = fit_len(pt.x, pt.y, la2, (len_lo + (len_hi - len_lo) * rng_unit(mut r)) * 0.82, 104.0)
+            if len2 >= 12.0 {
+                let c2 = leaf_colour(mut r, pal, spring)
+                draw_leaf(mut b, pt.x, pt.y, la2, len2, hw_lo + (hw_hi - hw_lo) * rng_unit(mut r) * 0.86, shape, c2[0], c2[1], c2[2], 0.88 + 0.14 * rng_unit(mut r), 12.0)
+            }
+        }
         i += 1u64
     }
-    // Leaves along the two side twigs.
-    let j = 0u64
-    while j < 4u64 {
-        let s = 0.30 + 0.22 * j.to_f64()
-        let px = tw1 + (e1x - tw1) * s
-        let py = tw1y + (e1y - tw1y) * s
-        let side = if j % 2u64 == 0u64 { 1.0 } else { -1.0 }
-        let la = dir1 + side * (0.70 + 0.45 * rng_unit(mut r))
-        let len = fit_len(px, py, la, 46.0 + 20.0 * rng_unit(mut r), 106.0)
-        let c = leaf_colour(mut r, 0u64)
-        draw_leaf(mut b, px, py, la, len, 13.0 + 5.0 * rng_unit(mut r), 1u64, c[0], c[1], c[2], 0.94 + 0.12 * rng_unit(mut r), 15.0)
-        j += 1u64
+    // Tip leaves.
+    let tip_ang = std.f64.atan2(ey - my, ex - mx)
+    let k2 = 0u64
+    while k2 < 2u64 {
+        let side = if k2 == 0u64 { 0.34 } else { -0.34 }
+        let la = tip_ang + side + rng_signed(mut r) * 0.16
+        let len = fit_len(ex, ey, la, len_lo + (len_hi - len_lo) * rng_unit(mut r), 104.0)
+        if len >= 12.0 {
+            let c = leaf_colour(mut r, pal, spring)
+            if leaf_kind == 2u64 {
+                draw_maple_leaf(mut b, ex, ey, la, len, c[0], c[1], c[2], 0.94 + 0.12 * rng_unit(mut r), mut r)
+            } else {
+                draw_leaf(mut b, ex, ey, la, len, hw_lo + (hw_hi - hw_lo) * rng_unit(mut r), shape, c[0], c[1], c[2], 0.96 + 0.12 * rng_unit(mut r), 15.0)
+            }
+        }
+        k2 += 1u64
     }
-    let k = 0u64
-    while k < 4u64 {
-        let s = 0.30 + 0.22 * k.to_f64()
-        let px = tw2x + (e2x - tw2x) * s
-        let py = tw2y + (e2y - tw2y) * s
-        let side = if k % 2u64 == 0u64 { 1.0 } else { -1.0 }
-        let la = dir2 + side * (0.70 + 0.45 * rng_unit(mut r))
-        let len = fit_len(px, py, la, 44.0 + 20.0 * rng_unit(mut r), 106.0)
-        let c = leaf_colour(mut r, 0u64)
-        draw_leaf(mut b, px, py, la, len, 13.0 + 5.0 * rng_unit(mut r), 1u64, c[0], c[1], c[2], 0.92 + 0.12 * rng_unit(mut r), 15.0)
-        k += 1u64
-    }
-    // A few inner leaves on top to keep the tile centre dense.
+}
+
+/// Oak-like lobed broadleaf sprays: 3 curved twigs with sub-twigs carrying
+/// 40–90 lobed leaves (midribs, side veins, shading variation, rare
+/// yellow/dry leaves), dense centre, ragged outside, inside the tile.
+priv fn fill_tile_broadleaf(mut b: Vec<u8>, tile: u64, spring: bool) -> () {
+    let seed = if spring { 0x0A4B1001u64 + 0x51A7u64 } else { 0x0A4B1001u64 }
+    let r = rng_new(hash_u(seed, tile, 7u64))
+    // Three overlapping twig sprays fill the tile.
+    let a1x = 46.0 + rng_signed(mut r) * 8.0
+    let a1y = 232.0 + rng_signed(mut r) * 6.0
+    let a1ex = 214.0 + rng_signed(mut r) * 10.0
+    let a1ey = 58.0 + rng_signed(mut r) * 10.0
+    sprig(mut b, mut r, a1x, a1y, a1ex, a1ey, 1u64, 1u64, 0u64, 20u64, 28.0, 50.0, 8.0, 13.5, spring, 2.4)
+    let a2x = 86.0 + rng_signed(mut r) * 8.0
+    let a2y = 216.0 + rng_signed(mut r) * 6.0
+    let a2ex = 232.0 + rng_signed(mut r) * 8.0
+    let a2ey = 132.0 + rng_signed(mut r) * 10.0
+    sprig(mut b, mut r, a2x, a2y, a2ex, a2ey, 1u64, 1u64, 0u64, 13u64, 26.0, 46.0, 7.5, 12.5, spring, 2.0)
+    let a3x = 60.0 + rng_signed(mut r) * 8.0
+    let a3y = 150.0 + rng_signed(mut r) * 8.0
+    let a3ex = 162.0 + rng_signed(mut r) * 10.0
+    let a3ey = 24.0 + rng_signed(mut r) * 6.0
+    sprig(mut b, mut r, a3x, a3y, a3ex, a3ey, 1u64, 1u64, 0u64, 13u64, 26.0, 46.0, 7.5, 12.5, spring, 2.0)
+    // Inner fill leaves keep the tile centre dense.
     let m = 0u64
-    while m < 4u64 {
+    while m < 8u64 {
         let a = rng_unit(mut r) * 6.283185307179586
-        let r0 = 26.0 * rng_unit(mut r)
-        let bx = 132.0 + std.f64.cos(a) * r0
-        let by = 136.0 + std.f64.sin(a) * r0
+        let rr = 30.0 * rng_unit(mut r)
+        let bx = 128.0 + std.f64.cos(a) * rr
+        let by = 130.0 + std.f64.sin(a) * rr
         let la = a + rng_signed(mut r) * 0.6
-        let len = fit_len(bx, by, la, 42.0 + 18.0 * rng_unit(mut r), 98.0)
-        let c = leaf_colour(mut r, 0u64)
-        draw_leaf(mut b, bx, by, la, len, 13.0 + 5.0 * rng_unit(mut r), 1u64, c[0], c[1], c[2], 0.88 + 0.12 * rng_unit(mut r), 17.0)
+        let len = fit_len(bx, by, la, 30.0 + 14.0 * rng_unit(mut r), 100.0)
+        let c = leaf_colour(mut r, 0u64, spring)
+        draw_leaf(mut b, bx, by, la, len, 8.0 + 4.0 * rng_unit(mut r), 1u64, c[0], c[1], c[2], 0.88 + 0.12 * rng_unit(mut r), 15.0)
         m += 1u64
     }
 }
 
-/// Maple spray: a diagonal twig with side twigs carrying 10–12 palmate
-/// 5-lobed maple leaves attached along them.
-priv fn fill_tile_maple(mut b: Vec<u8>, tile: u64) -> () {
-    let r = rng_new(hash_u(0x0A4A9E02u64, tile, 11u64))
-    let sx = 76.0 + rng_signed(mut r) * 16.0
-    let sy = 228.0 + rng_signed(mut r) * 8.0
-    let ex = 168.0 + rng_signed(mut r) * 18.0
-    let ey = 58.0 + rng_signed(mut r) * 16.0
-    let mx = (sx + ex) * 0.5 + rng_signed(mut r) * 14.0
-    let my = (sy + ey) * 0.5 + rng_signed(mut r) * 10.0
-    let t_ang = std.f64.atan2(ey - sy, ex - sx)
-    draw_segment(mut b, sx, sy, mx, my, 2.2, 1.7, 74.0, 62.0, 44.0)
-    draw_segment(mut b, mx, my, ex, ey, 1.7, 1.0, 74.0, 62.0, 44.0)
-    let mx1 = cbez(v3(sx, sy, 0.0), v3(mx, my, 0.0), v3(ex, ey, 0.0), 0.42)
-    let mx2 = cbez(v3(sx, sy, 0.0), v3(mx, my, 0.0), v3(ex, ey, 0.0), 0.68)
-    let d1 = t_ang + 0.92 + rng_signed(mut r) * 0.22
-    let d2 = t_ang - 0.92 + rng_signed(mut r) * 0.22
-    let l1 = 44.0 + 14.0 * rng_unit(mut r)
-    let l2 = 42.0 + 14.0 * rng_unit(mut r)
-    let e1x = mx1.x + std.f64.cos(d1) * l1
-    let e1y = mx1.y + std.f64.sin(d1) * l1
-    let e2x = mx2.x + std.f64.cos(d2) * l2
-    let e2y = mx2.y + std.f64.sin(d2) * l2
-    draw_segment(mut b, mx1.x, mx1.y, e1x, e1y, 1.5, 0.7, 72.0, 60.0, 42.0)
-    draw_segment(mut b, mx2.x, mx2.y, e2x, e2y, 1.5, 0.7, 72.0, 60.0, 42.0)
-    // Leaves along the main twig.
-    let n_main = 8u64 + (rng_unit(mut r) * 2.0).to_u64()
-    let i = 0u64
-    while i < n_main {
-        let s = (i.to_f64() + 0.6) / n_main.to_f64()
-        let pt = cbez(v3(sx, sy, 0.0), v3(mx, my, 0.0), v3(ex, ey, 0.0), s)
-        let side = if i % 2u64 == 0u64 { 1.0 } else { -1.0 }
-        let ang = t_ang + side * (0.78 + 0.42 * rng_unit(mut r)) + rng_signed(mut r) * 0.12
-        let len = fit_len(pt.x, pt.y, ang, 50.0 + 18.0 * rng_unit(mut r), 96.0)
-        let c = leaf_colour(mut r, 1u64)
-        draw_maple_leaf(mut b, pt.x, pt.y, ang, len, c[0], c[1], c[2], 0.92 + 0.16 * rng_unit(mut r), mut r)
-        i += 1u64
-    }
-    // Leaves along the side twigs.
-    let j = 0u64
-    while j < 2u64 {
-        let s = 0.45 + 0.30 * j.to_f64()
-        let px = mx1.x + (e1x - mx1.x) * s
-        let py = mx1.y + (e1y - mx1.y) * s
-        let ang = d1 + (if j == 0u64 { 1.0 } else { -0.8 }) * 0.7
-        let len = fit_len(px, py, ang, 46.0 + 16.0 * rng_unit(mut r), 96.0)
-        let c = leaf_colour(mut r, 1u64)
-        draw_maple_leaf(mut b, px, py, ang, len, c[0], c[1], c[2], 0.94 + 0.12 * rng_unit(mut r), mut r)
-        j += 1u64
-    }
-    let k = 0u64
-    while k < 2u64 {
-        let s = 0.45 + 0.30 * k.to_f64()
-        let px = mx2.x + (e2x - mx2.x) * s
-        let py = mx2.y + (e2y - mx2.y) * s
-        let ang = d2 + (if k == 0u64 { -1.0 } else { 0.8 }) * 0.7
-        let len = fit_len(px, py, ang, 44.0 + 16.0 * rng_unit(mut r), 96.0)
-        let c = leaf_colour(mut r, 1u64)
-        draw_maple_leaf(mut b, px, py, ang, len, c[0], c[1], c[2], 0.92 + 0.12 * rng_unit(mut r), mut r)
-        k += 1u64
-    }
-    // Inner leaves on top.
+/// Maple spray: 2 curved twigs with 5-lobed palmate leaves (~36–48 palmate
+/// leaves per tile), green/autumn variation.
+priv fn fill_tile_maple(mut b: Vec<u8>, tile: u64, spring: bool) -> () {
+    let seed = if spring { 0x0A4A9E02u64 + 0x51A7u64 } else { 0x0A4A9E02u64 }
+    let r = rng_new(hash_u(seed, tile, 11u64))
+    let m1x = 58.0 + rng_signed(mut r) * 10.0
+    let m1y = 232.0 + rng_signed(mut r) * 8.0
+    let m1ex = 208.0 + rng_signed(mut r) * 10.0
+    let m1ey = 60.0 + rng_signed(mut r) * 10.0
+    sprig(mut b, mut r, m1x, m1y, m1ex, m1ey, 2u64, 2u64, 1u64, 14u64, 34.0, 50.0, 8.0, 12.0, spring, 2.4)
+    let m2x = 78.0 + rng_signed(mut r) * 10.0
+    let m2y = 198.0 + rng_signed(mut r) * 8.0
+    let m2ex = 226.0 + rng_signed(mut r) * 8.0
+    let m2ey = 112.0 + rng_signed(mut r) * 10.0
+    sprig(mut b, mut r, m2x, m2y, m2ex, m2ey, 2u64, 2u64, 1u64, 11u64, 32.0, 48.0, 7.5, 11.5, spring, 2.0)
     let m = 0u64
-    while m < 3u64 {
+    while m < 5u64 {
         let a = rng_unit(mut r) * 6.283185307179586
-        let bx = 130.0 + std.f64.cos(a) * 16.0 * rng_unit(mut r)
-        let by = 136.0 + std.f64.sin(a) * 16.0 * rng_unit(mut r)
-        let ang = a + rng_signed(mut r) * 0.5
-        let len = fit_len(bx, by, ang, 42.0 + 14.0 * rng_unit(mut r), 94.0)
-        let c = leaf_colour(mut r, 1u64)
-        draw_maple_leaf(mut b, bx, by, ang, len, c[0], c[1], c[2], 0.86 + 0.12 * rng_unit(mut r), mut r)
+        let rr = 26.0 * rng_unit(mut r)
+        let bx = 130.0 + std.f64.cos(a) * rr
+        let by = 130.0 + std.f64.sin(a) * rr
+        let la = a + rng_signed(mut r) * 0.5
+        let len = fit_len(bx, by, la, 34.0 + 12.0 * rng_unit(mut r), 98.0)
+        let c = leaf_colour(mut r, 1u64, spring)
+        draw_maple_leaf(mut b, bx, by, la, len, c[0], c[1], c[2], 0.88 + 0.12 * rng_unit(mut r), mut r)
         m += 1u64
     }
 }
 
-/// Columnar/poplar shoot: a vertical twig with alternating simple ovate
-/// leaves angled up-out, plus a couple of side shoots.
-priv fn fill_tile_ovate(mut b: Vec<u8>, tile: u64) -> () {
+/// Columnar/poplar shoot: 2 vertical twigs with alternating simple ovate
+/// leaves and small side shoots (~34–48 leaves per tile).
+priv fn fill_tile_ovate(mut b: Vec<u8>, tile: u64, spring: bool) -> () {
     let r = rng_new(hash_u(0x0A0FA7E03u64, tile, 13u64))
-    let bx = 128.0 + rng_signed(mut r) * 10.0
-    let tx = 128.0 + rng_signed(mut r) * 16.0
-    let midx = (bx + tx) * 0.5 + rng_signed(mut r) * 6.0
-    let midy = 150.0
-    draw_segment(mut b, bx, 242.0, midx, midy, 2.5, 2.0, 74.0, 62.0, 44.0)
-    draw_segment(mut b, midx, midy, tx, 16.0, 2.2, 1.0, 74.0, 58.0, 40.0)
-    // Side shoots.
-    let side: [f64; 2] = [0.55, -0.55]
-    let sy: [f64; 2] = [178.0, 128.0]
-    let s = 0u64
-    while s < 2u64 {
-        let sx = bx + (tx - bx) * (252.0 - sy[s]) / 236.0
-        let ex = sx + side[s] * 34.0
-        let ey = sy[s] - 30.0
-        draw_segment(mut b, sx, sy[s], ex, ey, 1.6, 0.7, 70.0, 54.0, 38.0)
-        s += 1u64
-    }
-    let n = 13u64 + (rng_unit(mut r) * 3.0).to_u64()
-    let i = 0u64
-    while i < n {
-        let t = (i.to_f64() + 0.6) / n.to_f64()
-        let py = 238.0 - 216.0 * t
-        let px = bx + (tx - bx) * (252.0 - py) / 236.0 + rng_signed(mut r) * 4.0
-        let left = i % 2u64 == 0u64
-        let ang = if left { -3.141592653589793 + 0.86 + rng_signed(mut r) * 0.28 } else { -0.86 + rng_signed(mut r) * 0.28 }
-        let len0 = (44.0 + 28.0 * rng_unit(mut r)) * (0.82 + 0.26 * (1.0 - t))
-        let len = fit_len(px, py, ang, len0, 106.0)
-        let hw = 12.5 + 7.5 * rng_unit(mut r)
-        let c = leaf_colour(mut r, 2u64)
-        draw_leaf(mut b, px, py, ang, len, hw, 0u64, c[0], c[1], c[2], 0.92 + 0.14 * rng_unit(mut r), 15.0)
-        i += 1u64
-    }
-    // Apex leaves pointing up.
-    let k = 0u64
-    while k < 3u64 {
-        let ang = -1.5707963267948966 + rng_signed(mut r) * 0.42
-        let px = tx + rng_signed(mut r) * 6.0
-        let py = 62.0 + 14.0 * rng_unit(mut r)
-        let len = fit_len(px, py, ang, 42.0 + 18.0 * rng_unit(mut r), 104.0)
-        let c = leaf_colour(mut r, 2u64)
-        draw_leaf(mut b, px, py, ang, len, 11.0 + 6.0 * rng_unit(mut r), 0u64, c[0], c[1], c[2], 0.98 + 0.10 * rng_unit(mut r), 16.0)
-        k += 1u64
-    }
+    let o1x = 108.0 + rng_signed(mut r) * 8.0
+    let o1ex = 128.0 + rng_signed(mut r) * 10.0
+    let o1ey = 16.0 + rng_signed(mut r) * 8.0
+    sprig(mut b, mut r, o1x, 238.0, o1ex, o1ey, 0u64, 0u64, 2u64, 18u64, 26.0, 44.0, 7.0, 11.5, spring, 2.3)
+    let o2x = 150.0 + rng_signed(mut r) * 8.0
+    let o2ex = 160.0 + rng_signed(mut r) * 10.0
+    let o2ey = 44.0 + rng_signed(mut r) * 8.0
+    sprig(mut b, mut r, o2x, 226.0, o2ex, o2ey, 0u64, 0u64, 2u64, 12u64, 24.0, 40.0, 6.5, 10.5, spring, 2.0)
 }
 
 /// Needle fan along a sub-twig: dense 2-sided needles, darker toward the
@@ -727,8 +799,8 @@ priv fn conifer_subtwig(
     let dy = std.f64.sin(ang)
     let ex = sx + dx * slen
     let ey = sy + dy * slen
-    draw_segment(mut b, sx, sy, ex, ey, 1.9, 0.7, 82.0, 64.0, 42.0)
-    let step = 4.1
+    draw_segment(mut b, sx, sy, ex, ey, 2.0, 0.75, 82.0, 64.0, 42.0)
+    let step = 3.2
     let n = (slen / step).to_u64()
     let i = 0u64
     while i <= n {
@@ -738,18 +810,18 @@ priv fn conifer_subtwig(
         let k = 0u64
         while k < 2u64 {
             let side = if k == 0u64 { 1.0 } else { -1.0 }
-            let spread = 0.95 + 0.42 * rng_unit(mut rng)
+            let spread = 0.92 + 0.44 * rng_unit(mut rng)
             let na = ang + side * spread + rng_signed(mut rng) * 0.16
-            let nl = (11.0 + 6.0 * rng_unit(mut rng)) * (0.86 + 0.22 * t)
+            let nl = (10.0 + 6.0 * rng_unit(mut rng)) * (0.86 + 0.22 * t)
             let nx = px + std.f64.cos(na) * nl
             let ny = py + std.f64.sin(na) * nl
-            if nx > 6.0 && nx < 250.0 && ny > 6.0 && ny < 250.0 {
+            if nx > 8.0 && nx < 248.0 && ny > 8.0 && ny < 248.0 {
                 let mixv = clamp01_t(t * 0.72 + 0.28 * rng_unit(mut rng))
                 let g = 68.0 + (132.0 - 68.0) * mixv
                 let rr = 42.0 + (86.0 - 42.0) * mixv
                 let bb = 38.0 + (64.0 - 38.0) * mixv
                 let tone = dark + (light - dark) * mixv
-                draw_segment(mut b, px, py, nx, ny, 1.75, 0.72, rr * tone, g * tone, bb * tone)
+                draw_segment(mut b, px, py, nx, ny, 1.85, 0.78, rr * tone, g * tone, bb * tone)
             }
             k += 1u64
         }
@@ -761,43 +833,42 @@ priv fn conifer_subtwig(
         let side = if k2 == 0u64 { 0.22 } else { -0.22 }
         let na = ang + side + rng_signed(mut rng) * 0.12
         let nl = 12.0 + 6.0 * rng_unit(mut rng)
-        draw_segment(mut b, ex, ey, ex + std.f64.cos(na) * nl, ey + std.f64.sin(na) * nl, 1.6, 0.65, 78.0 * light, 122.0 * light, 64.0 * light)
+        draw_segment(mut b, ex, ey, ex + std.f64.cos(na) * nl, ey + std.f64.sin(na) * nl, 1.65, 0.68, 78.0 * light, 122.0 * light, 64.0 * light)
         k2 += 1u64
     }
 }
 
-/// Fir/spruce bough: central twig from the bottom centre with alternating
-/// drooping sub-twigs, each dense with fine needles; dark interior, lighter
-/// needle tips, ragged silhouette inside the tile.
-priv fn fill_tile_conifer(mut b: Vec<u8>, tile: u64) -> () {
-    let r = rng_new(hash_u(0x0A0C0AFE04u64, tile, 17u64))
-    let bx = 128.0 + rng_signed(mut r) * 10.0
-    let tx = 128.0 + rng_signed(mut r) * 14.0
+/// Fir/spruce boughs: a main twig plus a second overlapping twig, both with
+/// dense drooping needle sub-twigs (10 + 8 levels), dark interior, lighter
+/// tips, ragged silhouette inside the tile.
+priv fn fill_tile_conifer(mut b: Vec<u8>, tile: u64, spring: bool) -> () {
+    let seed = if spring { 0x0A0C0AFE04u64 + 0x51A7u64 } else { 0x0A0C0AFE04u64 }
+    let r = rng_new(hash_u(seed, tile, 17u64))
+    let bx = 120.0 + rng_signed(mut r) * 10.0
+    let tx = 152.0 + rng_signed(mut r) * 12.0
     let dx = tx - bx
-    let dy = 22.0 - 250.0
+    let dy = 20.0 - 246.0
     let dlen = std.f64.sqrt(dx * dx + dy * dy)
     let mdx = dx / dlen
     let mdy = dy / dlen
-    draw_segment(mut b, bx, 250.0, tx, 22.0, 3.4, 1.4, 82.0, 62.0, 40.0)
-    // Sub-twigs from lower to upper (upper drawn last so it overlaps).
-    let levels = 10u64
+    draw_segment(mut b, bx, 246.0, tx, 20.0, 3.4, 1.4, 82.0, 62.0, 40.0)
+    let levels = 12u64
     let i = 0u64
     while i < levels {
         let t = (i.to_f64() + 0.75) / levels.to_f64()
         let px = bx + dx * t
-        let py = 250.0 + dy * t
+        let py = 246.0 + dy * t
         let side: f64 = if i % 2u64 == 0u64 { -1.0 } else { 1.0 }
         let droop = 0.52 + 0.36 * rng_unit(mut r)
         let ang = if side < 0.0 { -3.141592653589793 + droop } else { -droop }
-        let slen0 = (90.0 * (1.0 - 0.32 * t)) * (0.84 + 0.32 * rng_unit(mut r))
-        // Clamp to tile bounds.
-        let slen = slen0
-        let ex0 = px + std.f64.cos(ang) * slen
-        let ey0 = py + std.f64.sin(ang) * slen
-        let pad = 14.0
+        let slen0 = (86.0 * (1.0 - 0.34 * t)) * (0.84 + 0.32 * rng_unit(mut r))
+        let mut_slen = slen0
+        let ex0 = px + std.f64.cos(ang) * mut_slen
+        let ey0 = py + std.f64.sin(ang) * mut_slen
+        let pad = 16.0
         if ex0 < pad || ex0 > 256.0 - pad || ey0 < pad || ey0 > 256.0 - pad {
             let lo = 12.0
-            let hi = slen
+            let hi = mut_slen
             let kk = 0u64
             while kk < 8u64 {
                 let mid = (lo + hi) * 0.5
@@ -806,31 +877,69 @@ priv fn fill_tile_conifer(mut b: Vec<u8>, tile: u64) -> () {
                 if ex >= pad && ex <= 256.0 - pad && ey >= pad && ey <= 256.0 - pad { lo = mid } else { hi = mid }
                 kk += 1u64
             }
-            slen = lo
+            mut_slen = lo
         }
         let dark = 0.80 + 0.12 * (1.0 - t)
         let light = 0.96 + 0.12 * t
-        conifer_subtwig(mut b, px, py, ang, slen, mut r, dark, light)
+        conifer_subtwig(mut b, px, py, ang, mut_slen, mut r, dark, light)
         i += 1u64
     }
-    // Needles sprouting along the main twig itself.
-    let step = 4.6
+    // Secondary overlapping twig from the lower right.
+    let sx2 = 176.0 + rng_signed(mut r) * 8.0
+    let ex2 = 108.0 + rng_signed(mut r) * 10.0
+    draw_segment(mut b, sx2, 240.0, ex2, 36.0, 2.8, 1.2, 78.0, 60.0, 40.0)
+    let lv2 = 9u64
+    let j = 0u64
+    while j < lv2 {
+        let t = (j.to_f64() + 0.8) / lv2.to_f64()
+        let px = sx2 + (ex2 - sx2) * t
+        let py = 240.0 + (36.0 - 240.0) * t
+        let side: f64 = if j % 2u64 == 0u64 { 1.0 } else { -1.0 }
+        let droop = 0.46 + 0.34 * rng_unit(mut r)
+        let ang = if side > 0.0 { droop } else { 3.141592653589793 - droop }
+        let slen0 = (62.0 * (1.0 - 0.30 * t)) * (0.84 + 0.30 * rng_unit(mut r))
+        let mut_slen = slen0
+        let ex0 = px + std.f64.cos(ang) * mut_slen
+        let ey0 = py + std.f64.sin(ang) * mut_slen
+        let pad = 16.0
+        if ex0 < pad || ex0 > 256.0 - pad || ey0 < pad || ey0 > 256.0 - pad {
+            let lo = 10.0
+            let hi = mut_slen
+            let kk = 0u64
+            while kk < 8u64 {
+                let mid = (lo + hi) * 0.5
+                let ex = px + std.f64.cos(ang) * mid
+                let ey = py + std.f64.sin(ang) * mid
+                if ex >= pad && ex <= 256.0 - pad && ey >= pad && ey <= 256.0 - pad { lo = mid } else { hi = mid }
+                kk += 1u64
+            }
+            mut_slen = lo
+        }
+        conifer_subtwig(mut b, px, py, ang, mut_slen, mut r, 0.84 + 0.10 * (1.0 - t), 0.96 + 0.10 * t)
+        j += 1u64
+    }
+    // Needles along the main twig.
+    let step = 3.8
     let n = (dlen / step).to_u64()
     let k = 0u64
     while k <= n {
         let t = k.to_f64() / (n + 1u64).to_f64()
         let px = bx + dx * t
-        let py = 250.0 + dy * t
+        let py = 246.0 + dy * t
         let side = if k % 2u64 == 0u64 { 1.0 } else { -1.0 }
         let na = std.f64.atan2(mdy, mdx) + side * (0.85 + 0.35 * rng_unit(mut r))
-        let nl = 10.0 + 5.0 * rng_unit(mut r)
+        let nl = 11.0 + 5.0 * rng_unit(mut r)
         let nx = px + std.f64.cos(na) * nl
         let ny = py + std.f64.sin(na) * nl
-        if nx > 6.0 && nx < 250.0 && ny > 6.0 && ny < 250.0 {
+        if nx > 8.0 && nx < 248.0 && ny > 8.0 && ny < 248.0 {
             let tone = 0.86 + 0.18 * t
-            draw_segment(mut b, px, py, nx, ny, 1.7, 0.72, 52.0 * tone, 92.0 * tone, 50.0 * tone)
+            draw_segment(mut b, px, py, nx, ny, 1.8, 0.76, 52.0 * tone, 92.0 * tone, 50.0 * tone)
         }
         k += 1u64
+    }
+    if spring {
+        // Fresh new-growth tips: lighten green channels.
+        tile_tint(mut b, 0.94, 1.12, 0.92, 12.0)
     }
 }
 
@@ -852,9 +961,9 @@ priv fn pine_tuft(mut b: Vec<u8>, nx: f64, ny: f64, base_ang: f64, n_pairs: u64,
             let ey = ny + std.f64.sin(a2) * ll
             let mx = nx + std.f64.cos(a2) * ll * 0.55
             let my = ny + std.f64.sin(a2) * ll * 0.55
-            if ex > 5.0 && ex < 251.0 && ey > 5.0 && ey < 251.0 {
-                draw_segment(mut b, nx, ny, mx, my, 2.05, 1.60, 54.0 * tone, 96.0 * tone, 48.0 * tone)
-                draw_segment(mut b, mx, my, ex, ey, 1.60, 0.60, 98.0 * tone, 140.0 * tone, 68.0 * tone)
+            if ex > 6.0 && ex < 250.0 && ey > 6.0 && ey < 250.0 {
+                draw_segment(mut b, nx, ny, mx, my, 3.0, 2.30, 54.0 * tone, 96.0 * tone, 48.0 * tone)
+                draw_segment(mut b, mx, my, ex, ey, 2.30, 1.0, 98.0 * tone, 140.0 * tone, 68.0 * tone)
             }
             k += 1u64
         }
@@ -862,111 +971,395 @@ priv fn pine_tuft(mut b: Vec<u8>, nx: f64, ny: f64, base_ang: f64, n_pairs: u64,
     }
     // Pale basal sheath.
     draw_segment(mut b, nx - std.f64.cos(base_ang) * 3.0, ny - std.f64.sin(base_ang) * 3.0,
-        nx + std.f64.cos(base_ang) * 4.0, ny + std.f64.sin(base_ang) * 4.0, 3.2, 2.2, 142.0, 122.0, 84.0)
+        nx + std.f64.cos(base_ang) * 4.0, ny + std.f64.sin(base_ang) * 4.0, 3.0, 2.1, 142.0, 122.0, 84.0)
 }
 
-/// Pine tile: brown twig with two long-needled tufts (paired fascicles)
-/// rosettes; 256 px tile.
-priv fn fill_tile_pine(mut b: Vec<u8>, tile: u64) -> () {
+/// Pine tile: brown twig fork with 4 long-needled tufts (paired fascicle
+/// rosettes); 256 px tile.
+priv fn fill_tile_pine(mut b: Vec<u8>, tile: u64, spring: bool) -> () {
     let r = rng_new(hash_u(0x0A0B1E05u64, tile, 19u64))
-    let n1x = 100.0 + rng_signed(mut r) * 26.0
-    let n1y = 168.0 + rng_signed(mut r) * 14.0
-    let n2x = 152.0 + rng_signed(mut r) * 22.0
-    let n2y = 96.0 + rng_signed(mut r) * 14.0
-    let n3x = 116.0 + rng_signed(mut r) * 24.0
-    let n3y = 44.0 + rng_signed(mut r) * 10.0
-    draw_segment(mut b, 128.0 + rng_signed(mut r) * 10.0, 242.0, n1x, n1y, 2.8, 2.2, 82.0, 64.0, 44.0)
+    let n1x = 104.0 + rng_signed(mut r) * 22.0
+    let n1y = 166.0 + rng_signed(mut r) * 12.0
+    let n2x = 150.0 + rng_signed(mut r) * 20.0
+    let n2y = 98.0 + rng_signed(mut r) * 12.0
+    let n3x = 112.0 + rng_signed(mut r) * 20.0
+    let n3y = 46.0 + rng_signed(mut r) * 8.0
+    let n4x = 182.0 + rng_signed(mut r) * 16.0
+    let n4y = 160.0 + rng_signed(mut r) * 10.0
+    draw_segment(mut b, 128.0 + rng_signed(mut r) * 8.0, 240.0, n1x, n1y, 2.8, 2.2, 82.0, 64.0, 44.0)
     draw_segment(mut b, n1x, n1y, n2x, n2y, 2.4, 1.5, 82.0, 62.0, 42.0)
     draw_segment(mut b, n2x, n2y, n3x, n3y, 2.0, 1.2, 82.0, 62.0, 42.0)
+    draw_segment(mut b, n1x, n1y, n4x, n4y, 2.0, 1.2, 82.0, 62.0, 42.0)
     let base1 = -1.5707963267948966 + rng_signed(mut r) * 0.35
     let base2 = -1.5707963267948966 + rng_signed(mut r) * 0.35
     let base3 = -1.5707963267948966 + rng_signed(mut r) * 0.35
-    let pairs1 = 11u64 + (rng_unit(mut r) * 3.0).to_u64()
-    let pairs2 = 10u64 + (rng_unit(mut r) * 3.0).to_u64()
-    let pairs3 = 8u64 + (rng_unit(mut r) * 3.0).to_u64()
-    pine_tuft(mut b, n1x, n1y, base1, pairs1, 90.0 + 12.0 * rng_unit(mut r), mut r)
-    pine_tuft(mut b, n2x, n2y, base2, pairs2, 84.0 + 12.0 * rng_unit(mut r), mut r)
-    pine_tuft(mut b, n3x, n3y, base3, pairs3, 72.0 + 12.0 * rng_unit(mut r), mut r)
+    let base4 = -0.4 + rng_signed(mut r) * 0.5
+    let pairs1 = 20u64 + (rng_unit(mut r) * 4.0).to_u64()
+    let pairs2 = 18u64 + (rng_unit(mut r) * 3.0).to_u64()
+    let pairs3 = 15u64 + (rng_unit(mut r) * 3.0).to_u64()
+    let pairs4 = 13u64 + (rng_unit(mut r) * 3.0).to_u64()
+    pine_tuft(mut b, n1x, n1y, base1, pairs1, 88.0 + 10.0 * rng_unit(mut r), mut r)
+    pine_tuft(mut b, n2x, n2y, base2, pairs2, 80.0 + 10.0 * rng_unit(mut r), mut r)
+    pine_tuft(mut b, n3x, n3y, base3, pairs3, 68.0 + 10.0 * rng_unit(mut r), mut r)
+    pine_tuft(mut b, n4x, n4y, base4, pairs4, 64.0 + 10.0 * rng_unit(mut r), mut r)
+    pine_tuft(mut b, 128.0 + rng_signed(mut r) * 10.0, 116.0 + rng_signed(mut r) * 12.0, -0.5 + rng_signed(mut r) * 0.8, pairs3, 62.0 + 10.0 * rng_unit(mut r), mut r)
+    if spring {
+        tile_tint(mut b, 0.96, 1.10, 0.92, 8.0)
+    }
 }
 
-/// Small-leaf shrub spray: 3–4 twigs from the base with dense small ovate
-/// leaves along them, 50–65 leaves per tile.
-priv fn fill_tile_shrub(mut b: Vec<u8>, tile: u64) -> () {
-    let r = rng_new(hash_u(0x0A5B0B06u64, tile, 23u64))
-    let base_x = 128.0 + rng_signed(mut r) * 10.0
-    let n_twigs = 3u64 + (if rng_unit(mut r) < 0.5 { 1u64 } else { 0u64 })
+/// Small-leaf shrub spray: 4 twigs from the base with dense small ovate
+/// leaves along them (~80–110 leaves per tile), plus centre fill.
+priv fn fill_tile_shrub(mut b: Vec<u8>, tile: u64, spring: bool) -> () {
+    let seed = if spring { 0x0A5B0B06u64 + 0x51A7u64 } else { 0x0A5B0B06u64 }
+    let r = rng_new(hash_u(seed, tile, 23u64))
+    let bx = 128.0 + rng_signed(mut r) * 8.0
+    let s1ex = bx - 78.0 + rng_signed(mut r) * 10.0
+    let s1ey = 78.0 + rng_signed(mut r) * 14.0
+    sprig(mut b, mut r, bx, 240.0, s1ex, s1ey, 3u64, 0u64, 3u64, 12u64, 16.0, 30.0, 5.5, 9.0, spring, 2.2)
+    let s2ex = bx + 76.0 + rng_signed(mut r) * 10.0
+    let s2ey = 72.0 + rng_signed(mut r) * 14.0
+    sprig(mut b, mut r, bx, 240.0, s2ex, s2ey, 3u64, 0u64, 3u64, 12u64, 16.0, 30.0, 5.5, 9.0, spring, 2.2)
+    let s3ex = bx - 20.0 + rng_signed(mut r) * 10.0
+    let s3ey = 26.0 + rng_signed(mut r) * 10.0
+    sprig(mut b, mut r, bx, 240.0, s3ex, s3ey, 3u64, 0u64, 3u64, 13u64, 16.0, 30.0, 5.5, 9.0, spring, 2.2)
+    let s4ex = bx + 34.0 + rng_signed(mut r) * 10.0
+    let s4ey = 34.0 + rng_signed(mut r) * 10.0
+    sprig(mut b, mut r, bx, 240.0, s4ex, s4ey, 3u64, 0u64, 3u64, 12u64, 16.0, 30.0, 5.5, 9.0, spring, 2.2)
+    let k = 0u64
+    while k < 14u64 {
+        let a = rng_unit(mut r) * 6.283185307179586
+        let rr = 26.0 * rng_unit(mut r)
+        let px = 128.0 + std.f64.cos(a) * rr
+        let py = 128.0 + std.f64.sin(a) * rr
+        let la = a + rng_signed(mut r) * 0.5
+        let len = fit_len(px, py, la, 16.0 + 10.0 * rng_unit(mut r), 100.0)
+        let c = leaf_colour(mut r, 3u64, spring)
+        draw_leaf(mut b, px, py, la, len, 6.0 + 3.0 * rng_unit(mut r), 0u64, c[0], c[1], c[2], 0.86 + 0.16 * rng_unit(mut r), 11.0)
+        k += 1u64
+    }
+}
+
+/// Grass blade tuft tile (tiles 0..2 of the ground atlas): 30–40 curved
+/// tapering blades fanning from the base, lighter tips, plus flower/seed
+/// specks on tile 2.
+priv fn fill_tile_grass(mut b: Vec<u8>, tile: u64, spring: bool) -> () {
+    let r = rng_new(hash_u(0x0A6A55E1u64, tile, 31u64))
+    let base_x = 128.0 + rng_signed(mut r) * 16.0
+    let n_blades = 78u64 + (rng_unit(mut r) * 12.0).to_u64()
+    let n_short = 46u64
+    let i0 = 0u64
+    while i0 < n_short {
+        let u = (i0.to_f64() + 0.5) / n_short.to_f64()
+        let fan = (u - 0.5) * 2.05 + rng_signed(mut r) * 0.30
+        let ang = -1.5707963267948966 + fan
+        let len = (64.0 + 54.0 * rng_unit(mut r)) * (1.0 - 0.26 * std.f64.abs(fan))
+        let sx = base_x + (u - 0.5) * 120.0 + rng_signed(mut r) * 12.0
+        let sy = 248.0 + rng_signed(mut r) * 4.0
+        let ex = sx + std.f64.cos(ang) * len
+        let ey = sy + std.f64.sin(ang) * len
+        let tone = 0.74 + 0.34 * rng_unit(mut r)
+        let hw0 = 4.8 + 2.8 * rng_unit(mut r)
+        draw_segment(mut b, sx, sy, sx + (ex - sx) * 0.55, sy + (ey - sy) * 0.55, hw0, hw0 * 0.66,
+            70.0 * tone, 100.0 * tone, 44.0 * tone)
+        draw_segment(mut b, sx + (ex - sx) * 0.55, sy + (ey - sy) * 0.55, ex, ey, hw0 * 0.66, 1.2,
+            96.0 * tone, 128.0 * tone, 56.0 * tone)
+        i0 += 1u64
+    }
     let i = 0u64
-    while i < n_twigs {
-        let a = -1.5707963267948966 + (i.to_f64() - (n_twigs - 1u64).to_f64() * 0.5) * 0.72 + rng_signed(mut r) * 0.24
-        let reach = 68.0 + 32.0 * rng_unit(mut r)
-        let ex = base_x + std.f64.cos(a) * reach
-        let ey = 244.0 + std.f64.sin(a) * reach
-        let mx = (base_x + ex) * 0.5 + std.f64.cos(a + 1.5707963267948966) * rng_signed(mut r) * 14.0
-        let my = (244.0 + ey) * 0.5
-        draw_segment(mut b, base_x, 240.0, mx, my, 2.2, 1.6, 78.0, 62.0, 44.0)
-        draw_segment(mut b, mx, my, ex, ey, 1.6, 0.8, 78.0, 62.0, 44.0)
-        // Leaves along the twig (bezier-ish 2 segments).
-        let n_l = 20u64 + (rng_unit(mut r) * 6.0).to_u64()
-        let k = 0u64
-        while k < n_l {
-            let t = (k.to_f64() + 0.5) / n_l.to_f64()
-            let (px, py): (f64, f64) = if t < 0.5 {
-                let s = t * 2.0
-                (base_x + (mx - base_x) * s, 250.0 + (my - 250.0) * s)
-            } else {
-                let s = (t - 0.5) * 2.0
-                (mx + (ex - mx) * s, my + (ey - my) * s)
-            }
-            let side = if k % 2u64 == 0u64 { 1.0 } else { -1.0 }
-            let la = a + side * (0.72 + 0.62 * rng_unit(mut r)) + rng_signed(mut r) * 0.18
-            let len = fit_len(px, py, la, 19.0 + 14.0 * rng_unit(mut r), 108.0)
-            let c = leaf_colour(mut r, 3u64)
-            draw_leaf(mut b, px, py, la, len, 7.5 + 4.0 * rng_unit(mut r), 0u64, c[0], c[1], c[2], 0.90 + 0.16 * rng_unit(mut r), 12.0)
-            if rng_unit(mut r) < 0.30 {
-                let la2 = a - side * (0.9 + 0.5 * rng_unit(mut r))
-                let len2 = fit_len(px, py, la2, 16.0 + 10.0 * rng_unit(mut r), 106.0)
-                let c2 = leaf_colour(mut r, 3u64)
-                draw_leaf(mut b, px, py, la2, len2, 6.5 + 3.5 * rng_unit(mut r), 0u64, c2[0], c2[1], c2[2], 0.88 + 0.14 * rng_unit(mut r), 11.0)
-            }
-            k += 1u64
+    while i < n_blades {
+        let u = (i.to_f64() + 0.5) / n_blades.to_f64()
+        let fan = (u - 0.5) * 1.75 + rng_signed(mut r) * 0.24
+        let ang = -1.5707963267948966 + fan
+        let len = (150.0 + 74.0 * rng_unit(mut r)) * (1.0 - 0.30 * std.f64.abs(fan))
+        let sx = base_x + rng_signed(mut r) * 34.0
+        let sy = 246.0 + rng_signed(mut r) * 5.0
+        let ex = sx + std.f64.cos(ang) * len
+        let ey = sy + std.f64.sin(ang) * len
+        let midx = sx + std.f64.cos(ang + fan * 0.28) * len * 0.55
+        let midy = sy + std.f64.sin(ang + fan * 0.28) * len * 0.55
+        let tone = 0.80 + 0.36 * rng_unit(mut r)
+        let hw0 = 4.4 + 3.0 * rng_unit(mut r)
+        let g_lo = if spring { 112.0 } else { 100.0 }
+        let g_hi = if spring { 140.0 } else { 128.0 }
+        let r_lo = if spring { 80.0 } else { 70.0 }
+        let r_hi = if spring { 110.0 } else { 98.0 }
+        let b_lo = 44.0
+        let b_hi = 58.0
+        // Lower (darker) half then upper (lighter) half so tips catch light.
+        draw_segment(mut b, sx, sy, midx, midy, hw0, hw0 * 0.62, r_lo * tone, g_lo * tone, b_lo * tone)
+        let mut_ex = ex
+        let mut_ey = ey
+        if mut_ex < 14.0 || mut_ex > 242.0 || mut_ey < 14.0 || mut_ey > 248.0 {
+            // Clamp tip inside the padded tile.
+            mut_ex = if mut_ex < 14.0 { 14.0 } else if mut_ex > 242.0 { 242.0 } else { mut_ex }
+            mut_ey = if mut_ey < 14.0 { 14.0 } else if mut_ey > 248.0 { 248.0 } else { mut_ey }
+        }
+        draw_segment(mut b, midx, midy, mut_ex, mut_ey, hw0 * 0.62, 0.7, r_hi * tone, g_hi * tone, b_hi * tone)
+        if tile == 2u64 && rng_unit(mut r) < 0.22 {
+            // Seed head speck at the blade tip.
+            let c = 0.9 + 0.2 * rng_unit(mut r)
+            draw_segment(mut b, mut_ex, mut_ey, mut_ex + rng_signed(mut r) * 4.0, mut_ey - 7.0, 2.6, 1.2, 172.0 * c, 154.0 * c, 88.0 * c)
         }
         i += 1u64
     }
 }
 
-/// Dense small-leaf filler leaves around the centre so the tile has solid mid
-/// coverage without touching the corners.
-priv fn fill_tile_shrub_centre(mut b: Vec<u8>, mut rng: Rng) -> () {
-    let k = 0u64
-    while k < 16u64 {
-        let a = rng_unit(mut rng) * 6.283185307179586
-        let rr = 18.0 * rng_unit(mut rng)
-        let px = 128.0 + std.f64.cos(a) * rr
-        let py = 128.0 + std.f64.sin(a) * rr
-        let la = a + rng_signed(mut rng) * 0.5
-        let len = 20.0 + 12.0 * rng_unit(mut rng)
-        let c = leaf_colour(mut rng, 3u64)
-        draw_leaf(mut b, px, py, la, len, 8.0 + 3.5 * rng_unit(mut rng), 0u64, c[0], c[1], c[2], 0.86 + 0.16 * rng_unit(mut rng), 12.0)
-        k += 1u64
+/// Opaque rock surface tile (ground atlas tile 3): layered grey-brown stone
+/// with cracks, lichen flecks and fine grain; full 256 px coverage.
+priv fn fill_tile_rock(mut b: Vec<u8>, tile: u64) -> () {
+    let seed = 0x0A0C0C4Bu64
+    let y = 0u64
+    while y < 256u64 {
+        let yf = (y.to_f64() + 0.5) / 256.0
+        let x = 0u64
+        while x < 256u64 {
+            let xf = (x.to_f64() + 0.5) / 256.0
+            let p1 = pnoise(xf, yf, 5i64, 5i64, seed)
+            let p2 = pnoise(xf, yf, 11i64, 11i64, seed + 7u64)
+            let p3 = pnoise(xf, yf, 23i64, 23i64, seed + 13u64)
+            let cell = 0.55 * p1 + 0.30 * p2 + 0.15 * p3
+            let crack = clamp01_t(1.0 - std.f64.abs(cell - 0.48) / 0.055)
+            let t = clamp01_t((cell - 0.26) / 0.42)
+            let fine = hash_unit(x, y, seed + 29u64) - 0.5
+            let mut_r = mix_t(74.0, 156.0, t) - crack * 42.0 + fine * 16.0
+            let mut_g = mix_t(70.0, 148.0, t) - crack * 40.0 + fine * 15.0
+            let mut_bl = mix_t(64.0, 132.0, t) - crack * 34.0 + fine * 13.0
+            // Green-grey lichen flecks on the higher faces.
+            let l = pnoise(xf, yf, 7i64, 7i64, seed + 37u64)
+            if l > 0.66 && crack < 0.2 {
+                let f = clamp01_t((l - 0.66) / 0.30) * 0.42
+                mut_r = mix_t(mut_r, 118.0, f)
+                mut_g = mix_t(mut_g, 132.0, f)
+                mut_bl = mix_t(mut_bl, 106.0, f)
+            }
+            let at = (y * 256u64 + x) * 4u64
+            b[at] = u8_clamp(mut_r)
+            b[at + 1u64] = u8_clamp(mut_g)
+            b[at + 2u64] = u8_clamp(mut_bl)
+            b[at + 3u64] = 255u8
+            x += 1u64
+        }
+        y += 1u64
     }
+    let _ = tile
+}
+
+/// Multiplies tile RGB by `(kr, kg, kb)` and adds `(ar, ag, ab)`, clamped.
+priv fn tile_tint(mut b: Vec<u8>, kr: f64, kg: f64, kb: f64, add: f64) -> () {
+    let n = 256u64 * 256u64
+    let i = 0u64
+    while i < n {
+        let at = i * 4u64
+        if b[at + 3u64] > 0u8 {
+            b[at] = u8_clamp(b[at].to_f64() * kr + add)
+            b[at + 1u64] = u8_clamp(b[at + 1u64].to_f64() * kg + add)
+            b[at + 2u64] = u8_clamp(b[at + 2u64].to_f64() * kb + add * 0.6)
+        }
+        i += 1u64
+    }
+}
+
+/// Multiplies tile RGB by the band brightness factor `ATLAS_BAND_FACTORS[band]`.
+priv fn tile_band_shade(mut b: Vec<u8>, band: u64) -> () {
+    let f = ATLAS_BAND_FACTORS[band % 4u64]
+    let n = 256u64 * 256u64
+    let i = 0u64
+    while i < n {
+        let at = i * 4u64
+        if b[at + 3u64] > 0u8 {
+            b[at] = u8_clamp(b[at].to_f64() * f)
+            b[at + 1u64] = u8_clamp(b[at + 1u64].to_f64() * f)
+            b[at + 2u64] = u8_clamp(b[at + 2u64].to_f64() * f)
+        }
+        i += 1u64
+    }
+}
+
+/// Zeroes alpha (and RGB) in the outer `ATLAS_EDGE_PAD` px border.
+priv fn tile_edge_pad(mut b: Vec<u8>) -> () {
+    let p = ATLAS_EDGE_PAD
+    let y = 0u64
+    while y < ATLAS_TILE {
+        let x = 0u64
+        while x < ATLAS_TILE {
+            if x < p || x >= ATLAS_TILE - p || y < p || y >= ATLAS_TILE - p {
+                let at = (y * ATLAS_TILE + x) * 4u64
+                b[at] = 0u8
+                b[at + 1u64] = 0u8
+                b[at + 2u64] = 0u8
+                b[at + 3u64] = 0u8
+            }
+            x += 1u64
+        }
+        y += 1u64
+    }
+}
+
+/// Edge alpha dithering: partial-alpha texels (1..250) get deterministic hash
+/// noise so the binary cutout edge breaks into stipple instead of a hard
+/// fringe. Fully transparent and opaque texels are untouched.
+priv fn tile_alpha_dither(mut b: Vec<u8>, seed: u64) -> () {
+    let y = 0u64
+    while y < ATLAS_TILE {
+        let x = 0u64
+        while x < ATLAS_TILE {
+            let at = (y * ATLAS_TILE + x) * 4u64
+            let a = b[at + 3u64]
+            if a > 0u8 && a < 250u8 {
+                let n = (hash_unit(x, y, seed) - 0.5) * 84.0
+                let na = a.to_f64() + n
+                // Keep a non-zero floor so feathered leaves do not vanish.
+                let fa = if na < 0.0 { 0.0 } else if na > 255.0 { 255.0 } else { na }
+                b[at + 3u64] = u8_clamp(fa)
+            }
+            x += 1u64
+        }
+        y += 1u64
+    }
+}
+
+/// RGB bleed (anti-halo): 2 passes of 8-neighbour dilation copy straight-sRGB
+/// colour from opaque texels into transparent texels (alpha untouched), so
+/// filtering / mipmaps never sample black beside a leaf.
+priv fn tile_dilate(mut b: Vec<u8>) -> () {
+    let pass = 0u64
+    while pass < ATLAS_DILATE_R {
+        let src = b.clone()
+        let y = 0u64
+        while y < ATLAS_TILE {
+            let x = 0u64
+            while x < ATLAS_TILE {
+                let at = (y * ATLAS_TILE + x) * 4u64
+                if src[at + 3u64] < 8u8 {
+                    let mut_r = 0.0
+                    let mut_g = 0.0
+                    let mut_b = 0.0
+                    let mut_n = 0u64
+                    let dyi = -1i64
+                    while dyi <= 1i64 {
+                        let dxi = -1i64
+                        while dxi <= 1i64 {
+                            if dxi != 0i64 || dyi != 0i64 {
+                                let nx0 = x.to_i64() + dxi
+                                let ny0 = y.to_i64() + dyi
+                                if nx0 >= 0i64 && nx0 < 256i64 && ny0 >= 0i64 && ny0 < 256i64 {
+                                    let nat = (ny0.to_u64() * ATLAS_TILE + nx0.to_u64()) * 4u64
+                                    if src[nat + 3u64] >= 8u8 {
+                                        mut_r += src[nat].to_f64()
+                                        mut_g += src[nat + 1u64].to_f64()
+                                        mut_b += src[nat + 2u64].to_f64()
+                                        mut_n += 1u64
+                                    }
+                                }
+                            }
+                            dxi += 1i64
+                        }
+                        dyi += 1i64
+                    }
+                    if mut_n > 0u64 {
+                        let fn_ = mut_n.to_f64()
+                        b[at] = u8_clamp(mut_r / fn_)
+                        b[at + 1u64] = u8_clamp(mut_g / fn_)
+                        b[at + 2u64] = u8_clamp(mut_b / fn_n_or_one(mut_n))
+                    }
+                }
+                x += 1u64
+            }
+            y += 1u64
+        }
+        pass += 1u64
+    }
+    // Far-from-edge transparent texels keep the mean opaque colour (RGB only,
+    // alpha stays 0) so minified mips/a2c never blend black into a card.
+    let sr = 0u64
+    let sg = 0u64
+    let sb = 0u64
+    let sn = 0u64
+    let yy = 0u64
+    while yy < ATLAS_TILE {
+        let xx = 0u64
+        while xx < ATLAS_TILE {
+            let at2 = (yy * ATLAS_TILE + xx) * 4u64
+            if b[at2 + 3u64] >= 8u8 {
+                sr += b[at2].to_u64()
+                sg += b[at2 + 1u64].to_u64()
+                sb += b[at2 + 2u64].to_u64()
+                sn += 1u64
+            }
+            xx += 1u64
+        }
+        yy += 1u64
+    }
+    if sn > 0u64 {
+        let ar = u8_clamp(sr.to_f64() / sn.to_f64())
+        let ag = u8_clamp(sg.to_f64() / sn.to_f64())
+        let ab = u8_clamp(sb.to_f64() / sn.to_f64())
+        let y2 = 0u64
+        while y2 < ATLAS_TILE {
+            let x2 = 0u64
+            while x2 < ATLAS_TILE {
+                let at3 = (y2 * ATLAS_TILE + x2) * 4u64
+                if b[at3 + 3u64] == 0u8 {
+                    b[at3] = ar
+                    b[at3 + 1u64] = ag
+                    b[at3 + 2u64] = ab
+                }
+                x2 += 1u64
+            }
+            y2 += 1u64
+        }
+    }
+}
+
+priv fn fn_n_or_one(n: u64) -> f64 {
+    if n == 0u64 { 1.0 } else { n.to_f64() }
 }
 
 priv fn fill_tile(kind: u64, tile: u64) -> Vec<u8> {
     let b = buf_new(256u64, 256u64, 0u8)
-    if kind == ATLAS_MAPLE { fill_tile_maple(mut b, tile) }
-    else if kind == ATLAS_CONIFER { fill_tile_conifer(mut b, tile) }
-    else if kind == ATLAS_OVATE { fill_tile_ovate(mut b, tile) }
-    else if kind == ATLAS_PINE { fill_tile_pine(mut b, tile) }
-    else if kind == ATLAS_SHRUB {
-        fill_tile_shrub(mut b, tile)
-        let cr = rng_new(hash_u(0x0A5B00CEu64, tile, 29u64))
-        fill_tile_shrub_centre(mut b, mut cr)
-    } else { fill_tile_broadleaf(mut b, tile) }
+    let spring = kind == ATLAS_BROADLEAF_SPRING || kind == ATLAS_MAPLE_SPRING
+    let band = tile % CARD_SHADE_COUNT
+    if kind == ATLAS_GROUND {
+        if tile == 3u64 {
+            fill_tile_rock(mut b, tile)
+        } else {
+            fill_tile_grass(mut b, tile, false)
+            tile_band_shade(mut b, band)
+            tile_edge_pad(mut b)
+            tile_alpha_dither(mut b, hash_u(0xC0FFEEu64, kind, tile))
+            // Dilate opaque blade RGB into transparent texels so mip levels
+            // blend blade colour, not black, under A2C minification.
+            tile_dilate(mut b)
+        }
+        return b
+    }
+    let base_kind = if kind == ATLAS_BROADLEAF_SPRING { ATLAS_BROADLEAF }
+        else if kind == ATLAS_MAPLE_SPRING { ATLAS_MAPLE }
+        else { kind }
+    if base_kind == ATLAS_MAPLE {
+        fill_tile_maple(mut b, tile, spring)
+    } else if base_kind == ATLAS_CONIFER {
+        fill_tile_conifer(mut b, tile, spring)
+    } else if base_kind == ATLAS_OVATE {
+        fill_tile_ovate(mut b, tile, spring)
+    } else if base_kind == ATLAS_PINE {
+        fill_tile_pine(mut b, tile, spring)
+    } else if base_kind == ATLAS_SHRUB {
+        fill_tile_shrub(mut b, tile, spring)
+    } else {
+        fill_tile_broadleaf(mut b, tile, spring)
+    }
+    tile_band_shade(mut b, band)
+    tile_edge_pad(mut b)
+    tile_alpha_dither(mut b, hash_u(0xC0FFEEu64, kind, tile))
+    tile_dilate(mut b)
     b
 }
 
-/// Builds leaf atlas `kind` (unknown kinds clamp to broadleaf): RGBA8,
-/// transparent background, deterministic `tiles_x * tiles_y` 256 px tiles.
+/// Builds leaf/ground atlas `kind` (unknown kinds clamp to broadleaf): RGBA8,
+/// transparent background, deterministic `tiles_x * tiles_y` 256 px tiles with
+/// shade bands baked per tile, edge padding, dithered edges and RGB dilation.
 pub fn leaf_atlas(kind: u64) -> LeafAtlas {
     let k = if kind < ATLAS_COUNT { kind } else { ATLAS_BROADLEAF }
     let d = atlas_dims(k)
@@ -999,71 +1392,67 @@ pub fn leaf_atlas(kind: u64) -> LeafAtlas {
 
 // ---------------------------------------------------------------- bark
 
-priv fn bark_pixel(kind: u64, x: f64, y: f64, xf: f64, yf: f64) -> [f64; 3] {
+/// Albedo colour for bark `kind` at `(x, y)` (px) / normalised `(xf, yf)`.
+priv fn bark_pixel_raw(kind: u64, x: f64, y: f64, xf: f64, yf: f64) -> [f64; 3] {
     let seed = 0xBA4C0000u64 + kind * 7919u64
     let fine = hash_unit(x.to_u64(), y.to_u64(), seed + 99u64) - 0.5
+    let micro = pnoise(xf, yf, 96i64, 160i64, seed + 131u64) - 0.5
     if kind == BARK_MAPLE {
-        // Medium vertical ridges, grey-brown, fine grain.
-        let r1 = pnoise(xf, yf, 12i64, 3i64, seed)
-        let r2 = pnoise(xf, yf, 26i64, 8i64, seed + 11u64)
+        let r1 = pnoise(xf, yf, 18i64, 3i64, seed)
+        let r2 = pnoise(xf, yf, 40i64, 8i64, seed + 11u64)
         let rg = 1.0 - std.f64.abs(2.0 * r1 - 1.0)
         let t = clamp01_t((0.72 * rg + 0.28 * r2 - 0.16) / 0.72)
         let k = 0.90 + 0.22 * pnoise(xf, yf, 5i64, 3i64, seed + 23u64)
-        let r = mix_t(46.0, 112.0, t) * k + fine * 13.0
-        let g = mix_t(40.0, 101.0, t) * k + fine * 12.0
-        let b = mix_t(33.0, 84.0, t) * k + fine * 10.0
+        let r = mix_t(46.0, 112.0, t) * k + fine * 13.0 + micro * 10.0
+        let g = mix_t(40.0, 101.0, t) * k + fine * 12.0 + micro * 9.0
+        let b = mix_t(33.0, 84.0, t) * k + fine * 10.0 + micro * 8.0
         [r, g, b]
     } else if kind == BARK_CONIFER {
-        // Scaly flaky brown-grey plates with dark cracks.
-        let p1 = pnoise(xf, yf, 9i64, 13i64, seed)
-        let p2 = pnoise(xf, yf, 19i64, 26i64, seed + 13u64)
+        let p1 = pnoise(xf, yf, 14i64, 9i64, seed)
+        let p2 = pnoise(xf, yf, 28i64, 18i64, seed + 13u64)
         let cell = 0.68 * p1 + 0.32 * p2
         let plate = clamp01_t((cell - 0.30) / 0.28)
         let edge = clamp01_t(1.0 - std.f64.abs(cell - 0.36) / 0.13)
         let t = plate * (0.80 + 0.25 * p2)
-        let k = 0.90 + 0.20 * pnoise(xf, yf, 4i64, 4i64, seed + 29u64)
-        let r = (mix_t(42.0, 112.0, t) * k - edge * 26.0) + fine * 14.0
-        let g = (mix_t(32.0, 92.0, t) * k - edge * 22.0) + fine * 12.0
-        let b = (mix_t(24.0, 72.0, t) * k - edge * 17.0) + fine * 10.0
+        let k = 0.90 + 0.20 * pnoise(xf, yf, 5i64, 4i64, seed + 29u64)
+        let r = (mix_t(52.0, 104.0, t) * k - edge * 14.0) + fine * 13.0 + micro * 10.0
+        let g = (mix_t(42.0, 86.0, t) * k - edge * 12.0) + fine * 11.0 + micro * 9.0
+        let b = (mix_t(32.0, 66.0, t) * k - edge * 9.0) + fine * 9.0 + micro * 7.0
         // Occasional reddish flake highlight.
-        let fl = pnoise(xf, yf, 7i64, 9i64, seed + 41u64)
+        let fl = pnoise(xf, yf, 9i64, 11i64, seed + 41u64)
         let fr = if fl > 0.74 { clamp01_t((fl - 0.74) / 0.26) * 0.35 * plate } else { 0.0 }
         [mix_t(r, 136.0 * k, fr), mix_t(g, 92.0 * k, fr), mix_t(b, 62.0 * k, fr)]
     } else if kind == BARK_PINE {
-        // Reddish upper plates with dark fissures, grey weathering in cracks.
-        let p1 = pnoise(xf, yf, 11i64, 15i64, seed)
-        let p2 = pnoise(xf, yf, 23i64, 31i64, seed + 13u64)
+        let p1 = pnoise(xf, yf, 15i64, 10i64, seed)
+        let p2 = pnoise(xf, yf, 30i64, 20i64, seed + 13u64)
         let cell = 0.66 * p1 + 0.34 * p2
         let plate = clamp01_t((cell - 0.31) / 0.26)
         let crack = clamp01_t(1.0 - std.f64.abs(cell - 0.34) / 0.14)
         let t = plate * (0.78 + 0.30 * p2)
-        let k = 0.92 + 0.18 * pnoise(xf, yf, 4i64, 5i64, seed + 29u64)
-        let r = mix_t(78.0, 166.0, t) * k - crack * 34.0 + fine * 14.0
-        let g = mix_t(48.0, 102.0, t) * k - crack * 26.0 + fine * 11.0
-        let b = mix_t(34.0, 66.0, t) * k - crack * 18.0 + fine * 9.0
-        // Grey weathering streaks in the fissures.
+        let k = 0.92 + 0.18 * pnoise(xf, yf, 5i64, 6i64, seed + 29u64)
+        let r = mix_t(92.0, 150.0, t) * k - crack * 20.0 + fine * 13.0 + micro * 10.0
+        let g = mix_t(58.0, 94.0, t) * k - crack * 16.0 + fine * 10.0 + micro * 8.0
+        let b = mix_t(42.0, 64.0, t) * k - crack * 11.0 + fine * 8.0 + micro * 7.0
         let grey = crack * 0.32
         [mix_t(r, 96.0, grey), mix_t(g, 86.0, grey), mix_t(b, 74.0, grey)]
     } else if kind == BARK_COLUMNAR {
-        // Smooth pale grey-brown bark, subtle vertical streaks.
-        let s1 = pnoise(xf, yf, 9i64, 2i64, seed)
-        let s2 = pnoise(xf, yf, 22i64, 7i64, seed + 13u64)
+        let s1 = pnoise(xf, yf, 12i64, 5i64, seed)
+        let s2 = pnoise(xf, yf, 28i64, 12i64, seed + 13u64)
         let k = 0.88 + 0.26 * (0.55 * s1 + 0.45 * s2)
-        let r = 150.0 * k + fine * 9.0
-        let g = 140.0 * k + fine * 8.0
-        let b = 122.0 * k + fine * 7.0
+        let r = 150.0 * k + fine * 9.0 + micro * 9.0
+        let g = 140.0 * k + fine * 8.0 + micro * 8.0
+        let b = 122.0 * k + fine * 7.0 + micro * 7.0
         [r, g, b]
     } else if kind == BARK_BARE {
-        // Weathered dead wood: deep grey furrows with pale exposed wood.
-        let r1 = pnoise(xf, yf, 14i64, 2i64, seed)
-        let r2 = pnoise(xf, yf, 28i64, 7i64, seed + 11u64)
+        let r1 = pnoise(xf, yf, 18i64, 5i64, seed)
+        let r2 = pnoise(xf, yf, 38i64, 12i64, seed + 11u64)
         let rg = 1.0 - std.f64.abs(2.0 * r1 - 1.0)
         let t = clamp01_t((0.70 * rg + 0.30 * r2 - 0.18) / 0.68)
-        let k = 0.88 + 0.24 * pnoise(xf, yf, 5i64, 4i64, seed + 23u64)
-        let mut_r = mix_t(48.0, 140.0, t) * k + fine * 16.0
-        let mut_g = mix_t(44.0, 130.0, t) * k + fine * 15.0
-        let mut_b = mix_t(40.0, 116.0, t) * k + fine * 13.0
-        let wood = pnoise(xf, yf, 6i64, 3i64, seed + 47u64)
+        let k = 0.88 + 0.24 * pnoise(xf, yf, 7i64, 5i64, seed + 23u64)
+        let mut_r = mix_t(48.0, 140.0, t) * k + fine * 16.0 + micro * 11.0
+        let mut_g = mix_t(44.0, 130.0, t) * k + fine * 15.0 + micro * 10.0
+        let mut_b = mix_t(40.0, 116.0, t) * k + fine * 13.0 + micro * 9.0
+        let wood = pnoise(xf, yf, 10i64, 4i64, seed + 47u64)
         if t > 0.72 && wood > 0.60 {
             let f = clamp01_t((wood - 0.60) / 0.30) * clamp01_t((t - 0.72) / 0.20) * 0.55
             mut_r = mix_t(mut_r, 178.0, f)
@@ -1073,32 +1462,29 @@ priv fn bark_pixel(kind: u64, x: f64, y: f64, xf: f64, yf: f64) -> [f64; 3] {
         [mut_r, mut_g, mut_b]
     } else {
         // Broadleaf/oak: deep furrowed ridges with fissures, moss/lichen hints.
-        let r1 = pnoise(xf, yf, 16i64, 2i64, seed)
-        let r2 = pnoise(xf, yf, 30i64, 6i64, seed + 11u64)
-        let nb = pnoise(xf, yf, 6i64, 3i64, seed + 23u64)
+        let r1 = pnoise(xf, yf, 20i64, 5i64, seed)
+        let r2 = pnoise(xf, yf, 40i64, 12i64, seed + 11u64)
+        let nb = pnoise(xf, yf, 6i64, 5i64, seed + 23u64)
         let rg = 1.0 - std.f64.abs(2.0 * r1 - 1.0)
         let t = clamp01_t((0.62 * rg + 0.24 * r2 + 0.14 * nb - 0.20) / 0.64)
-        let k = 0.88 + 0.22 * pnoise(xf, yf, 4i64, 3i64, seed + 37u64)
-        let mut_r = mix_t(32.0, 120.0, t) * k + fine * 15.0
-        let mut_g = mix_t(26.0, 102.0, t) * k + fine * 13.0
-        let mut_b = mix_t(21.0, 80.0, t) * k + fine * 11.0
-        // Ridge crest highlight.
+        let k = 0.88 + 0.22 * pnoise(xf, yf, 6i64, 4i64, seed + 37u64)
+        let mut_r = mix_t(32.0, 120.0, t) * k + fine * 15.0 + micro * 11.0
+        let mut_g = mix_t(26.0, 102.0, t) * k + fine * 13.0 + micro * 10.0
+        let mut_b = mix_t(21.0, 80.0, t) * k + fine * 11.0 + micro * 8.0
         if t > 0.74 {
             let hl = (t - 0.74) / 0.26 * 20.0 * k
             mut_r += hl
             mut_g += hl * 0.92
             mut_b += hl * 0.80
         }
-        // Moss patches in the furrows.
-        let m = pnoise(xf, yf, 5i64, 4i64, seed + 71u64)
+        let m = pnoise(xf, yf, 8i64, 5i64, seed + 71u64)
         if m > 0.58 && t < 0.58 {
             let f = clamp01_t((m - 0.58) / 0.30) * (1.0 - t * 0.7) * 0.50
             mut_r = mix_t(mut_r, 64.0, f)
             mut_g = mix_t(mut_g, 82.0, f)
             mut_b = mix_t(mut_b, 48.0, f)
         }
-        // Pale lichen flecks on ridges.
-        let l = pnoise(xf, yf, 7i64, 5i64, seed + 83u64)
+        let l = pnoise(xf, yf, 11i64, 6i64, seed + 83u64)
         if l > 0.72 {
             let f = clamp01_t((l - 0.72) / 0.28) * 0.36 * (0.35 + 0.65 * t)
             mut_r = mix_t(mut_r, 152.0, f)
@@ -1109,20 +1495,81 @@ priv fn bark_pixel(kind: u64, x: f64, y: f64, xf: f64, yf: f64) -> [f64; 3] {
     }
 }
 
+/// Albedo colour for bark `kind`: raw procedural palette modulated by the
+/// relief height (`bark_height`) so ridge crests read lighter and furrows
+/// darker, making the normal map's lit relief legible.
+priv fn bark_pixel(kind: u64, x: f64, y: f64, xf: f64, yf: f64) -> [f64; 3] {
+    let c = bark_pixel_raw(kind, x, y, xf, yf)
+    let h = bark_height(kind, xf, yf)
+    let shade = 0.68 + 0.64 * h
+    [c[0] * shade, c[1] * shade, c[2] * shade]
+}
+
+/// Periodic bark relief height in `[0, 1]` for `kind` at normalised `(xf, yf)`.
+/// Used both for normal-map derivation and as the relief source for shading
+/// details; periodic in both axes.
+priv fn bark_height(kind: u64, xf: f64, yf: f64) -> f64 {
+    let seed = 0xBA4C0000u64 + kind * 7919u64
+    let fine = pnoise(xf, yf, 96i64, 160i64, seed + 131u64) - 0.5
+    if kind == BARK_MAPLE {
+        let r1 = pnoise(xf, yf, 18i64, 3i64, seed)
+        let r2 = pnoise(xf, yf, 40i64, 8i64, seed + 11u64)
+        let rg = 1.0 - std.f64.abs(2.0 * r1 - 1.0)
+        0.74 * rg + 0.20 * r2 + 0.06 * fine
+    } else if kind == BARK_CONIFER {
+        let p1 = pnoise(xf, yf, 14i64, 9i64, seed)
+        let p2 = pnoise(xf, yf, 28i64, 18i64, seed + 13u64)
+        let cell = 0.68 * p1 + 0.32 * p2
+        let plate = clamp01_t((cell - 0.26) / 0.34)
+        let edge = clamp01_t(1.0 - std.f64.abs(cell - 0.36) / 0.12)
+        std.f64.pow(plate, 0.7) * 0.86 - edge * 0.30 + fine * 0.10
+    } else if kind == BARK_PINE {
+        let p1 = pnoise(xf, yf, 15i64, 10i64, seed)
+        let p2 = pnoise(xf, yf, 30i64, 20i64, seed + 13u64)
+        let cell = 0.66 * p1 + 0.34 * p2
+        let plate = clamp01_t((cell - 0.28) / 0.32)
+        let crack = clamp01_t(1.0 - std.f64.abs(cell - 0.34) / 0.15)
+        std.f64.pow(plate, 0.75) * 0.90 - crack * 0.42 + fine * 0.09
+    } else if kind == BARK_COLUMNAR {
+        let s1 = pnoise(xf, yf, 12i64, 5i64, seed)
+        let s2 = pnoise(xf, yf, 28i64, 12i64, seed + 13u64)
+        // Horizontal lenticel bumps (elongated across u).
+        let lent = pnoise(xf, yf, 3i64, 46i64, seed + 57u64)
+        let lent_r = clamp01_t((lent - 0.58) / 0.20)
+        0.30 * s1 + 0.24 * s2 + lent_r * 0.44 + fine * 0.06
+    } else if kind == BARK_BARE {
+        let r1 = pnoise(xf, yf, 18i64, 5i64, seed)
+        let r2 = pnoise(xf, yf, 38i64, 12i64, seed + 11u64)
+        let rg = 1.0 - std.f64.abs(2.0 * r1 - 1.0)
+        0.72 * rg + 0.22 * r2 + fine * 0.12
+    } else {
+        let r1 = pnoise(xf, yf, 20i64, 5i64, seed)
+        let r2 = pnoise(xf, yf, 40i64, 12i64, seed + 11u64)
+        let nb = pnoise(xf, yf, 6i64, 5i64, seed + 23u64)
+        let rg = 1.0 - std.f64.abs(2.0 * r1 - 1.0)
+        0.62 * rg + 0.26 * r2 + 0.12 * nb + fine * 0.10
+    }
+}
+
+/// Normal-map derivation strength (height units per px -> slope scale).
+pub const BARK_NORMAL_K: f64 = 8.0
+
 /// Draws wrapped horizontal poplar lenticels on the columnar bark in place.
 priv fn bark_lenticels(mut rgba: Vec<u8>, mut rng: Rng) -> () {
+    let w = BARK_W
+    let h = BARK_H
     let i = 0u64
-    while i < 46u64 {
-        let cy = rng_unit(mut rng) * 512.0
-        let cx = rng_unit(mut rng) * 256.0
-        let hl = 4.0 + 15.0 * rng_unit(mut rng)
-        let hh = 0.9 + 1.4 * rng_unit(mut rng)
+    while i < 56u64 {
+        let cy = rng_unit(mut rng) * h.to_f64()
+        let cx = rng_unit(mut rng) * w.to_f64()
+        let hl = 8.0 + 26.0 * rng_unit(mut rng)
+        let hh = 1.6 + 2.4 * rng_unit(mut rng)
         let dark = 0.55 + 0.30 * rng_unit(mut rng)
         let y0 = std.f64.floor(cy - hh - 1.0).to_i64()
         let y1 = std.f64.ceil(cy + hh + 1.0).to_i64()
         let py = y0
         while py <= y1 {
-            let yy = mod_i(py, 512i64)
+            let yy = mod_i(py, h.to_i64())
             let dxr = std.f64.floor(hl + 1.0).to_i64()
             let px = -dxr
             while px <= dxr {
@@ -1131,8 +1578,8 @@ priv fn bark_lenticels(mut rgba: Vec<u8>, mut rng: Rng) -> () {
                 let d = std.f64.sqrt((ax / (hl + 0.8)) * (ax / (hl + 0.8)) + (ay / (hh + 0.7)) * (ay / (hh + 0.7)))
                 if d < 1.0 {
                     let cov = clamp01_t((1.0 - d) * 2.4)
-                    let xx = mod_i((cx + px.to_f64()).to_i64(), 256i64).to_u64()
-                    let at = (yy.to_u64() * 256u64 + xx) * 4u64
+                    let xx = mod_i((cx + px.to_f64()).to_i64(), w.to_i64()).to_u64()
+                    let at = (yy.to_u64() * w + xx) * 4u64
                     let k = cov * dark
                     rgba[at] = u8_clamp(rgba[at].to_f64() * (1.0 - k) + 86.0 * k)
                     rgba[at + 1u64] = u8_clamp(rgba[at + 1u64].to_f64() * (1.0 - k) + 72.0 * k)
@@ -1146,30 +1593,81 @@ priv fn bark_lenticels(mut rgba: Vec<u8>, mut rng: Rng) -> () {
     }
 }
 
-/// Builds bark texture `kind` (unknown kinds clamp to broadleaf): opaque RGBA8
-/// 256x512, periodic in both axes.
-pub fn bark_texture(kind: u64) -> BarkTex {
+/// Builds bark albedo + normal together for `kind` (unknown kinds clamp to
+/// broadleaf): 512x1024 periodic albedo (opaque RGBA8 sRGB) and 512x1024
+/// periodic tangent-space normal map (RGB = `n * 0.5 + 0.5` linear, A = 255).
+pub fn bark_set(kind: u64) -> BarkSet {
     let k = if kind < BARK_COUNT { kind } else { BARK_BROADLEAF }
-    let rgba = buf_new(BARK_W, BARK_H, 255u8)
+    let npx = BARK_W * BARK_H
+    let hs = Vec.with_capacity<f64>(npx)
+    let albedo = buf_new(BARK_W, BARK_H, 255u8)
     let y = 0u64
     while y < BARK_H {
         let yf = (y.to_f64() + 0.5) / BARK_H.to_f64()
         let x = 0u64
         while x < BARK_W {
             let xf = (x.to_f64() + 0.5) / BARK_W.to_f64()
+            hs.push(bark_height(k, xf, yf))
             let c = bark_pixel(k, x.to_f64(), y.to_f64(), xf, yf)
             let at = (y * BARK_W + x) * 4u64
-            rgba[at] = u8_clamp(c[0])
-            rgba[at + 1u64] = u8_clamp(c[1])
-            rgba[at + 2u64] = u8_clamp(c[2])
-            rgba[at + 3u64] = 255u8
+            albedo[at] = u8_clamp(c[0])
+            albedo[at + 1u64] = u8_clamp(c[1])
+            albedo[at + 2u64] = u8_clamp(c[2])
+            albedo[at + 3u64] = 255u8
             x += 1u64
         }
         y += 1u64
     }
     if k == BARK_COLUMNAR {
         let lr = rng_new(0x1E27C315u64)
-        bark_lenticels(mut rgba, mut lr)
+        bark_lenticels(mut albedo, mut lr)
     }
-    BarkTex { kind: k, w: BARK_W, h: BARK_H, rgba: rgba }
+    let normal = buf_new(BARK_W, BARK_H, 255u8)
+    let ny = 0u64
+    while ny < BARK_H {
+        let xm = (ny * BARK_W + BARK_W - 1u64)
+        let _ = xm
+        let y_prev = if ny == 0u64 { BARK_H - 1u64 } else { ny - 1u64 }
+        let y_next = if ny + 1u64 >= BARK_H { 0u64 } else { ny + 1u64 }
+        let nx = 0u64
+        while nx < BARK_W {
+            let x_prev = if nx == 0u64 { BARK_W - 1u64 } else { nx - 1u64 }
+            let x_next = if nx + 1u64 >= BARK_W { 0u64 } else { nx + 1u64 }
+            let h_l = hs[ny * BARK_W + x_prev]
+            let h_r = hs[ny * BARK_W + x_next]
+            let h_u = hs[y_prev * BARK_W + nx]
+            let h_d = hs[y_next * BARK_W + nx]
+            let dx = (h_r - h_l) * BARK_NORMAL_K
+            let dy = (h_d - h_u) * BARK_NORMAL_K
+            let nxv = -dx
+            let nyv = -dy
+            let nzv = 1.0
+            let inv = 1.0 / std.f64.sqrt(nxv * nxv + nyv * nyv + nzv * nzv)
+            let at = (ny * BARK_W + nx) * 4u64
+            normal[at] = u8_clamp((nxv * inv * 0.5 + 0.5) * 255.0)
+            normal[at + 1u64] = u8_clamp((nyv * inv * 0.5 + 0.5) * 255.0)
+            normal[at + 2u64] = u8_clamp((nzv * inv * 0.5 + 0.5) * 255.0)
+            normal[at + 3u64] = 255u8
+            nx += 1u64
+        }
+        ny += 1u64
+    }
+    BarkSet {
+        kind: k,
+        albedo: BarkTex { kind: k, w: BARK_W, h: BARK_H, rgba: albedo },
+        normal: BarkNormal { kind: k, w: BARK_W, h: BARK_H, rgba: normal }
+    }
+}
+
+/// Builds bark albedo texture `kind` (unknown kinds clamp to broadleaf):
+/// opaque RGBA8 512x1024, periodic in both axes.
+pub fn bark_texture(kind: u64) -> BarkTex {
+    bark_set(kind).albedo
+}
+
+/// Builds bark tangent-space normal map `kind` (unknown kinds clamp to
+/// broadleaf): opaque RGBA8 512x1024, RGB = `n * 0.5 + 0.5` linear, periodic
+/// in both axes.
+pub fn bark_normal(kind: u64) -> BarkNormal {
+    bark_set(kind).normal
 }

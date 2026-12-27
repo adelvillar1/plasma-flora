@@ -3306,13 +3306,13 @@ pub struct AnchorStats {
     pub stray: u64
 }
 
-/// Re-runs the v4 near recipe for `(species, seed)` with anchor tracking and
-/// measures how far every card centre sits from its nearest branch/stem anchor
-/// point. Far/mid LODs and unknown ids are not tracked (unknown ids fall back
-/// to broadleaf; LOD is always the near recipe). `SPECIES_BARE` has no cards
-/// (`clusters == 0`, `max_dist == 0`). NaN-free.
+/// Re-runs the v5 near recipe for `(species, seed)` with anchor tracking and
+/// measures how far every leaf-cluster centre sits from its nearest
+/// branch/stem anchor point. Far/mid LODs and unknown ids are not tracked
+/// (unknown ids fall back to broadleaf; LOD is always the near recipe).
+/// `SPECIES_BARE` has no cards (`clusters == 0`, `max_dist == 0`).
 pub fn tree_anchor_stats(species: u64, seed: u64) -> AnchorStats {
-    tree_anchor_stats_v4(species, seed)
+    tree_anchor_stats_v5(species, seed)
 }
 
 /// Legacy v0.3 anchor stats (opaque foliage clusters of `build_tree_legacy`).
@@ -3388,30 +3388,14 @@ pub struct TreeParts {
 }
 
 /// Builds a tree/shrub from `(species, seed, lod)` in local space.
-/// `lod == LOD_FAR` returns the 36–50-tri tint-only silhouette in `slots`
-/// (empty `bark` / `cards`), `lod == LOD_MID` the simplified textured build
-/// (bark + fewer, larger cards), and `LOD_NEAR` (or any other value) the
-/// detailed textured build (bark + full card set). Unknown species ids clamp
-/// to broadleaf. `textures_for(species)` names the atlases to upload.
+/// v0.5.0: growth-model crowns — `LOD_NEAR`/`LOD_MID` return textured bark
+/// plus dense 3D leaf-cluster card volumes (buildings: limbs, secondaries,
+/// twigs, crown fill); `LOD_FAR` returns a simple bark trunk plus
+/// billboard-ish cluster cards (150-400 tris); `slots` stays empty (the v0.3
+/// tint-slot silhouettes live in `build_tree_legacy`). Unknown species ids
+/// clamp to broadleaf. `textures_for(species)` names the atlases to upload.
 pub fn build_tree(species: u64, seed: u64, lod: u64) -> TreeParts {
-    let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
-    let p = tree_params(sp, seed)
-    let slots = Vec.with_capacity<MeshBuf>(SLOT_COUNT)
-    let i = 0u64
-    while i < SLOT_COUNT {
-        slots.push(mesh_new())
-        i += 1u64
-    }
-    if lod == LOD_FAR {
-        build_far(mut slots, p)
-        TreeParts { slots: slots, bark: mesh_new(), cards: card_mesh_new(ATLAS_NONE), species: sp, seed: seed, lod: lod, params: p }
-    } else if lod == LOD_MID {
-        let (bark, cards) = build_v4_meshes(sp, seed, true)
-        TreeParts { slots: slots, bark: bark, cards: cards, species: sp, seed: seed, lod: lod, params: p }
-    } else {
-        let (bark, cards) = build_v4_meshes(sp, seed, false)
-        TreeParts { slots: slots, bark: bark, cards: cards, species: sp, seed: seed, lod: lod, params: p }
-    }
+    build_tree_v5(species, seed, lod)
 }
 
 /// Legacy v0.3 opaque flat-shaded geometry (tint slots only, no textures or

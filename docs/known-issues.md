@@ -1,4 +1,94 @@
-# Known issues
+## Burn-down status (2026-12-27) — v0.5.0
+
+20 KI rows (KI-1..KI-20): 12 historical rows updated with v0.5.0 evidence plus
+8 new rows (KI-13..KI-20), all accepted/documented, 0 open. Version v0.5.0
+(Blood 0.0.19); evidence: fresh workspace copy `blood check .` +
+`BLOOD_NO_VERDICT_CACHE=1 blood test .` **44/44 passed**, scratch numeric probe
+`~/.hermes/cache/scratch/flora-v5-probe/ws/plasma/floraprobe`, and the
+gpu3d v0.12.0 scratch renderer
+`~/.hermes/cache/scratch/flora-v5-probe/ws/plasma/flora5test` whose sheets
+live in `~/.hermes/cache/scratch/flora-v5-probe/out/`:
+`tree_closeup_day.png`, `conifer_closeup.png`, `forest_day.png`,
+`backlit_sunset.png`, `species_lineup.png`, `bark_closeup.png`,
+`ground_cover.png` (4 vision rounds; verdicts below).
+
+### v0.5.0 rows (new: 8)
+
+- **KI-13 — v0.5.0 scratch render verdicts remain below the realism bar
+  (Medium).** The v0.4.0 review scored closeups ~2.5–3.5/5 and in-scene ~3/5;
+  the v0.5.0 gpu3d v0.12.0 sheets score: broadleaf closeup ~2/5 (lopsided
+  crown, two-lobe silhouette/notch on reviewed seed, speckled card clusters,
+  small framing in the first sheet); conifer ~2/5 (apex spire fixed from the
+  club top, but tiers still patchy/right-heavy and lower crown sparse);
+  bark ~3/5 (ridges coherent after albedo-height modulation + `K = 8.0`;
+  conifer/pine still ~2/5 blotchy); instanced forest ~2–3/5 (reads as open
+  woodland, not closed forest; far trees thin, understory noisy; fog added
+  but ground fog was removed after it washed the terrain white); backlit
+  sunset ~2.5/5 (no visible warm transmitted glow; ACES keeps max channel ≤
+  249, clip pixels 0 — see KI-16); ground cover ~1.5–2/5 (see KI-17);
+  species lineup ~2.5/5 (elevated 3/4 framing does not fully separate 7×3
+  rows). Numeric structure/coverage/budgets meet targets; the pixels do not.
+  Honest status: a real growth-model leap in the data, not yet a visually
+  convincing foliage library at hero distance.
+- **KI-14 — Leaves remain painterly cards.** Leaf atlases are 2D procedural
+  sprites (lobed oak, palmate maple, needle sprays); each cluster is 3–5
+  crossed quads. At hero framing cards read flat, edges show planar kinks and
+  overlapping cores darken; no per-leaf geometry or billboard curvature.
+- **KI-15 — Cluster instancing trades leaf-tile variety for draw count.**
+  `export_card_records` + `card_sprite_mesh(atlas)` expand every card of every
+  placement into a 20-float record (model = tree matrix × per-card matrix,
+  tint = `card_shade_tint(band) × tree tint`), so a 120-tree mixed list draws
+  cards in 6 atlases (total 14 draws with 5 trunk kinds + 3 bare skeletons).
+  Because a 20-float record has no room for a tile offset, the sprite samples
+  the band-2 tile of the atlas for every card (uv_flip mirrors); per-card tile
+  variation only exists in the canonical-mesh path (`canonical_tree` +
+  `export_instance_records`). Trunk records use a uniform canonical 10 m prism
+  scaled by the tree params (tint [1,1,1]).
+- **KI-16 — Back-lit translucency is shadow-gated; glow hard to show.**
+  gpu3d v0.12.0 multiplies the transmitted back term by the shadow-map
+  visibility. With a dense 4,800-tri card canopy, most camera-facing cards are
+  shadowed by the crown itself, so the transmitted glow is suppressed. The
+  scratch sunset render therefore sets `receive_shadow = false` on the foliage
+  casters with an art-directed 3.6× sun and reads a muted rim, not a warm
+  glow; the calibrated rule (`BACKLIT_SUN`, `foliage_backlit`, `backlit_peak`)
+  itself is tested: worst channel per species 0.33–0.97 sRGB ≤ 250/255, no
+  clipping (scan max 210–249, clip_px 0). Documented limit, not fixed.
+- **KI-17 — Ground cover sprites smear under mips/A2C.** Thin alpha-cutout
+  grass blades turn into semi-transparent rectangles when mips average alpha
+  and A2C converts it to partial pixel coverage. Mitigations shipped: denser
+  78+46-blade clump tiles (≈40 % opaque), mean-colour RGB bleed into all
+  transparent texels (no black mips), per-tile dither/pad, and the scratch
+  rig draws grass with binary alpha test (`alpha_to_coverage = false`).
+  At the reviewed camera some rectangular veils remain (~1.5–2/5); rocks are
+  110-tri faceted boulders with a coarse tile-3 texture (no normal map);
+  scatter sits on a linear plane (no terrain callback; y = y0 + slope_x·dx +
+  slope_z·dz); density is a deterministic hash mask. Wind sway was deliberately
+  omitted: a `sway_tint`-style helper without a vertex-shader wind hook is not
+  useful (deferred until gpu3d exposes wind).
+- **KI-18 — Crown asymmetry and residual strays.** Growth skeletons inherit
+  per-seed lean/skew/photo-drop, limb azimuth jitter and whorl bough variation,
+  so some seeds read lopsided or two-lobed; fill volumes anchor via twigs (260
+  near / 120 mid cap) and clamp to 0.42×`crown_r` once the cap is reached.
+  24-seed anchor window: stray == 0 for six species, 2 stray clusters for
+  columnar out of >3,400; worst `max_dist / crown_r` 0.459 (tolerance 0.45).
+  Coverage per species (seeds 101+57·sp): near mean 0.69–0.86, mid 0.60–0.89,
+  far 0.43–0.80 — conifer, columnar, shrub and maple sit below the 75–85 %
+  target on near/mid.
+- **KI-19 — Texture footprint 45.0 MiB.** `texture_memory_total()` =
+  47,185,920 B: 4×1024² atlases (16 MiB) + 5×512² atlases (5 MiB) + 6 bark
+  albedo 512×1024 (12 MiB) + 6 bark normal maps 512×1024 (12 MiB). Inside the
+  Wave 9 36–48 MiB allowance, but above the earlier ~32 MiB note; normal maps
+  and the second 1024² seasonal atlas account for the growth. No packing or
+  compression.
+- **KI-20 — Budgets at the ceiling; no far tint silhouette.** 24-seed near
+  4,078–7,930 tris (5,000–9,000 window; shrub 3,900–5,000), mid 1,718–2,924
+  (1,500–3,000), far 192–316 (bare 88). 120-tree mixed 3-LOD = **149,943
+  tris** (limit ≤150k), 351,529 verts, 21 canonical groups, 14 instanced draws
+  (v0.4 was 32 merged groups); 120 near-only = 718,552 tris, 12 draws.
+  Far LOD is large cluster cards (no opaque tint silhouette), so LOD switches
+  are card-size changes with no distance hysteresis helper. `lod_for_distance`
+  is unchanged from v0.4.
+
 
 ## Burn-down status (2026-12-26)
 
@@ -126,3 +216,11 @@ multiple vision rounds (see `tests/fixtures/NOTES.md`).
 | KI-10 | 2026-12-26 | Low | Mixed 120-tree batch uses 32 draw groups (bark kinds + atlas×band + far slots) | `FoliageBatch`, `foliage_batch_draw_groups` | 128-seed sweep + measured fixture |
 | KI-11 | 2026-12-26 | Low | Hard binary alpha edges, no mipmaps → aliasing/shimmer; dark fringe at cutout | `src/textures.blood` atlases, gpu3d `alpha_test` | Vision review; gpu3d v0.10 README limits |
 | KI-12 | 2026-12-26 | Low | Crown architecture residuals (maple upper gap, conifer mid gaps, columnar upper spire, broadleaf lobsidedness, shrub lumpiness) | `build_v4_*`, `add_crown_shell` | Final-round vision reviews of closeups |
+| KI-13 | 2026-12-27 | Medium | v0.5.0 scratch sheets still score ~1.5–3/5 (lopsided crowns, patchy conifer tiers, open woodland, muted backlit, ground-cover veils) | whole library + scratch renderer | 4 vision rounds on `flora-v5-probe/out/*.png` |
+| KI-14 | 2026-12-27 | Low | Cards remain painterly 2D sprites; planar facets and dark overlapping cores at hero range | `src/growth.blood`, `src/textures.blood` | Vision rounds + card geometry probes |
+| KI-15 | 2026-12-27 | Low | Cluster-instanced card records sample only the band-2 tile of the atlas (uv_flip only) | `export_card_records`, `card_sprite_mesh` | Instancing tests + record layout |
+| KI-16 | 2026-12-27 | Low | Transmitted back-light suppressed by shadow-map visibility in dense crowns; sunset render needs receive_shadow=false | gpu3d material v2 + `src/growth.blood` calibration | Backlit render scan + vision |
+| KI-17 | 2026-12-27 | Medium | Grass card mips/A2C minify into translucent rectangles; linear-plane scatter; no wind | `src/ground.blood`, `src/textures.blood` ATLAS_GROUND | Ground-cover renders + debug sheet |
+| KI-18 | 2026-12-27 | Low | Crown lopsidedness/notches inherit lean/skew; columnar 2 stray clusters; conifer/columnar/maple below 75–85 % coverage | `crown_fill`, `build_v5_*` | Coverage probe + anchor fixture |
+| KI-19 | 2026-12-27 | Low | 45.0 MiB texture set (normal maps + seasonal atlas) above earlier ~32 MiB note | `src/textures.blood` | `texture_memory_total()` + TSV bytes |
+| KI-20 | 2026-12-27 | Low | Budgets near ceilings (149,943 tris; mid ≤2,924); far is card clusters, no tint silhouette/hysteresis | `src/growth.blood`, `src/cards.blood` | 24-seed budget tests + fixture batch120 |

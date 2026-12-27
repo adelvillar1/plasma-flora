@@ -1973,7 +1973,10 @@ pub fn foliage_batch_new() -> FoliageBatch {
 /// `hash_unit(seed, 0x59A7, 1)` and uniform `scale`.
 pub fn foliage_batch_add(mut b: FoliageBatch, species: u64, seed: u64, lod: u64, x: f64, z: f64, scale: f64) -> () {
     let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
-    let tp = build_tree(sp, seed, lod)
+    // v0.4-era merged batch: uses the frozen v4 canonical geometry so v4
+    // fixtures stay byte-identical. v0.5 batches use `TreeInstances` + the
+    // canonical/expanded instance record builders in `growth.blood`.
+    let tp = build_tree_v4(sp, seed, lod)
     let yaw = hash_unit(seed, 0x59A7u64, 1u64) * TAU
     let c = std.f64.cos(yaw)
     let s = std.f64.sin(yaw)
