@@ -186,6 +186,14 @@ pub fn blade_wind() -> BladeWind {
     BladeWind { amp: 0.085f32, freq: 1.20f32, height: 0.50f32, dir: [1.0f32, 0.0f32], flutter_amp: 0.030f32, flutter_freq: 6.2f32 }
 }
 
+/// Wind spec for the low (16-tri / 32-tri) sward clump: base sway only, same
+/// 0.085 m / 1.20 rad/s / 0.50 m values as `blade_wind`, **no flutter**
+/// (`flutter_amp = 0`, `flutter_freq = 0`) — spike 0V recommends
+/// `Wind.new(0.085, 1.20, 0.50, dir)` for the low clump.
+pub fn blade_low_wind() -> BladeWind {
+    BladeWind { amp: 0.085f32, freq: 1.20f32, height: 0.50f32, dir: [1.0f32, 0.0f32], flutter_amp: 0.0f32, flutter_freq: 0.0f32 }
+}
+
 /// Clump height for blade clump `(seed, kind)` — same 0.30-0.50 m window as
 /// `grass_clump_height` (kind 0 meadow, 1 dry/straw, 2 short turf).
 pub fn blade_clump_height(seed: u64, kind: u64) -> f64 {
@@ -321,6 +329,170 @@ pub fn blade_clump_mesh_kind(seed: u64, kind: u64) -> ClumpMesh {
         bi += 1u64
     }
     ClumpMesh { mesh: m, seed: seed, atlas: ATLAS_BLADE_GEO, kind: k, cards: n, height: height }
+}
+
+/// Low sward blade-clump constants (Wave 12 spike 0V GO): 8 ribbon blades,
+/// 1 segment → **16 tris / 32 verts** per clump; 2 segments → 32 tris /
+/// 48 verts. Uses the same `ATLAS_BLADE_GEO` single-blade atlas.
+pub const LOW_BLADE_COUNT: u64 = 8u64
+pub const LOW_CLUMP_TRIS_1SEG: u64 = 16u64
+pub const LOW_CLUMP_VERTS_1SEG: u64 = 32u64
+pub const LOW_CLUMP_TRIS_2SEG: u64 = 32u64
+pub const LOW_CLUMP_VERTS_2SEG: u64 = 48u64
+
+/// Low-triangle sward blade clump: 8 ribbon blades, `segments` 1 → 16 tris
+/// (2 rows, 1 quad/blade), 2 → 32 tris (3 rows, 2 quads/blade). Base lies
+/// exactly at y = 0; height 0.30–0.50 m like `blade_clump_mesh`; samples
+/// `ATLAS_BLADE_GEO`.
+pub fn blade_clump_low_mesh(seed: u64, segments: u64) -> ClumpMesh {
+    let segs = if segments <= 1u64 { 1u64 } else { 2u64 }
+    let rr = 0.075 + 0.035 * hash_unit(seed, 0x0B12A0E0u64, 3u64)
+    blade_clump_low_mesh_ex(seed, segs, rr, 1.0)
+}
+
+/// Low clump with caller-tuned ring radius and height scale (e.g. 0.18 m
+/// radius, h_k 0.65 for short lawn tufts). Tri count is unchanged.
+pub fn blade_clump_low_mesh_ex(seed: u64, segments: u64, ring_r: f64, h_k: f64) -> ClumpMesh {
+    let segs = if segments <= 1u64 { 1u64 } else { 2u64 }
+    let r = rng_new(seed_mix(seed, 0x0B12A0E0u64 + segs * 13u64))
+    let height = grass_clump_height(seed, 0u64) * h_k
+    let m = mesh_new()
+    let az0 = rng_unit(mut r) * TAU
+    let n = LOW_BLADE_COUNT
+    let nrows = segs + 1u64
+    let bi = 0u64
+    while bi < n {
+        let f = if n > 1u64 { bi.to_f64() / (n - 1u64).to_f64() } else { 0.0 }
+        let az = az0 + bi.to_f64() * 2.399963229728653 + rng_signed(mut r) * 0.22
+        let rad = ring_r * (0.12 + 0.88 * std.f64.sqrt(f)) * (0.72 + 0.40 * rng_unit(mut r))
+        let bx = std.f64.cos(az) * rad
+        let bz = std.f64.sin(az) * rad
+        let hk = if bi == 0u64 { 1.0 } else { 0.56 + 0.40 * rng_unit(mut r) }
+        let hh = height * hk
+        let bend = hh * (0.16 + 0.34 * rng_unit(mut r))
+        let twist = rng_signed(mut r) * 0.70
+        let w0 = 0.017 + 0.009 * rng_unit(mut r)
+        let tile = rng_next(mut r) % 4u64
+        let flip = (rng_next(mut r) & 1u64) == 1u64
+        let caz = std.f64.cos(az)
+        let saz = std.f64.sin(az)
+        let ids = Vec.with_capacity<u32>(8)
+        let ri = 0u64
+        while ri < nrows {
+            let s = if segs == 1u64 { if ri == 0u64 { 0.0 } else { 0.86 } }
+                else if ri == 0u64 { 0.0 } else if ri == 1u64 { 0.50 } else { 0.92 }
+            let out = bend * std.f64.pow(s, 1.7)
+            let px = bx + caz * out
+            let pz = bz + saz * out
+            let py = hh * s
+            let ds = 0.04
+            let s_a = if s > ds { s - ds } else { 0.0 }
+            let s_b = if s + ds < 1.0 { s + ds } else { 1.0 }
+            let oa = bend * std.f64.pow(s_a, 1.7)
+            let ob = bend * std.f64.pow(s_b, 1.7)
+            let tx = caz * (ob - oa)
+            let ty = hh * (s_b - s_a)
+            let tz = saz * (ob - oa)
+            let ca = az + 1.5707963267948966 + twist * s
+            let cxx = std.f64.cos(ca)
+            let czz = std.f64.sin(ca)
+            let fx = ty * czz
+            let fy = tz * cxx - tx * czz
+            let fz = -ty * cxx
+            let fl = std.f64.sqrt(fx * fx + fy * fy + fz * fz)
+            let mut_fnx = if fl > 1.0e-9 { fx / fl } else { 0.0 }
+            let mut_fny = if fl > 1.0e-9 { fy / fl } else { 1.0 }
+            let mut_fnz = if fl > 1.0e-9 { fz / fl } else { 0.0 }
+            if mut_fny < 0.0 { mut_fnx = -mut_fnx; mut_fny = -mut_fny; mut_fnz = -mut_fnz }
+            let wd = w0 * std.f64.pow(1.0 - s * 0.96, 0.78)
+            let hw = if ri == nrows - 1u64 { wd * 0.16 } else { wd * 0.5 }
+            let nlx = mut_fnx * 0.72 + caz * 0.12 - cxx * 0.20
+            let nly = mut_fny * 0.72 + 0.42
+            let nlz = mut_fnz * 0.72 + saz * 0.12 - czz * 0.20
+            let nln = std.f64.sqrt(nlx * nlx + nly * nly + nlz * nlz)
+            let nrx = mut_fnx * 0.72 + caz * 0.12 + cxx * 0.20
+            let nry = mut_fny * 0.72 + 0.42
+            let nrz = mut_fnz * 0.72 + saz * 0.12 + czz * 0.20
+            let nrn = std.f64.sqrt(nrx * nrx + nry * nry + nrz * nrz)
+            let vv = 1.0 - s
+            let ul = blade_tile_uv(tile, 0.0, vv, flip)
+            let ur = blade_tile_uv(tile, 1.0, vv, flip)
+            let il = m.vertex((px - cxx * hw).to_f32(), py.to_f32(), (pz - czz * hw).to_f32(),
+                (nlx / nln).to_f32(), (nly / nln).to_f32(), (nlz / nln).to_f32(), ul[0], ul[1])
+            let ir = m.vertex((px + cxx * hw).to_f32(), py.to_f32(), (pz + czz * hw).to_f32(),
+                (nrx / nrn).to_f32(), (nry / nrn).to_f32(), (nrz / nrn).to_f32(), ur[0], ur[1])
+            ids.push(il)
+            ids.push(ir)
+            ri += 1u64
+        }
+        let sg = 0u64
+        while sg < segs {
+            let i0 = ids[sg * 2u64]
+            let i1 = ids[sg * 2u64 + 1u64]
+            let i2 = ids[sg * 2u64 + 2u64]
+            let i3 = ids[sg * 2u64 + 3u64]
+            m.indices.push(i0)
+            m.indices.push(i1)
+            m.indices.push(i3)
+            m.indices.push(i0)
+            m.indices.push(i3)
+            m.indices.push(i2)
+            sg += 1u64
+        }
+        bi += 1u64
+    }
+    ClumpMesh { mesh: m, seed: seed, atlas: ATLAS_BLADE_GEO, kind: 0u64, cards: n, height: height }
+}
+
+/// One-segment 8-blade low clump: explicitly **16 tris / 32 verts**, base
+/// y = 0, for the dense sward plan (12/m² ≤ 5 m, 7/m² 5–12 m, ~1.5/m²
+/// 12–22 m).
+pub fn blade_clump_mesh16(seed: u64) -> ClumpMesh {
+    blade_clump_low_mesh(seed, 1u64)
+}
+
+pub fn blade_clump16_tris(seed: u64) -> u64 { let _ = seed; LOW_CLUMP_TRIS_1SEG }
+pub fn blade_clump16_verts(seed: u64) -> u64 { let _ = seed; LOW_CLUMP_VERTS_1SEG }
+
+/// Radial sward density profile (0V plan): 12 clumps/m² within 5 m, 7/m² in
+/// 5–12 m, 1.5/m² in 12–22 m, 0 beyond 22 m (NaN/negative → 0).
+pub const SWARD_NEAR_RADIUS_M: f64 = 5.0
+pub const SWARD_MID_RADIUS_M: f64 = 12.0
+pub const SWARD_OUTER_RADIUS_M: f64 = 22.0
+pub const SWARD_NEAR_DENSITY: f64 = 12.0
+pub const SWARD_MID_DENSITY: f64 = 7.0
+pub const SWARD_OUTER_DENSITY: f64 = 1.5
+
+pub fn sward_density_at(radius_m: f64) -> f64 {
+    if radius_m != radius_m || radius_m < 0.0 { return 0.0 }
+    if radius_m <= SWARD_NEAR_RADIUS_M { SWARD_NEAR_DENSITY }
+    else if radius_m <= SWARD_MID_RADIUS_M { SWARD_MID_DENSITY }
+    else if radius_m <= SWARD_OUTER_RADIUS_M { SWARD_OUTER_DENSITY }
+    else { 0.0 }
+}
+
+/// Analytic clump count for the radial sward profile clipped at
+/// `max_radius_m` (annulus area × density; 22 m → ≈5,162 clumps).
+pub fn sward_radial_clumps(max_radius_m: f64) -> f64 {
+    if max_radius_m != max_radius_m || max_radius_m <= 0.0 { return 0.0 }
+    let r = if max_radius_m > SWARD_OUTER_RADIUS_M { SWARD_OUTER_RADIUS_M } else { max_radius_m }
+    let pi = 3.141592653589793
+    let r1 = if r < SWARD_NEAR_RADIUS_M { r } else { SWARD_NEAR_RADIUS_M }
+    let r2 = if r < SWARD_MID_RADIUS_M { r } else { SWARD_MID_RADIUS_M }
+    let r3 = r
+    let a1 = pi * r1 * r1
+    let a2 = pi * (r2 * r2 - r1 * r1)
+    let a3 = pi * (r3 * r3 - r2 * r2)
+    a1 * SWARD_NEAR_DENSITY + a2 * SWARD_MID_DENSITY + a3 * SWARD_OUTER_DENSITY
+}
+
+/// Analytic triangle estimate for the radial sward at `max_radius_m`
+/// (`round(clumps × tris_per_clump)`; 22 m × 16-tri clump ≈ 82,585 tris,
+/// the 0V plan's ≈78–83 k budget).
+pub fn sward_radial_tris(max_radius_m: f64, tris_per_clump: u64) -> u64 {
+    let c = sward_radial_clumps(max_radius_m) * tris_per_clump.to_f64()
+    if c <= 0.0 || c != c { return 0u64 }
+    std.f64.floor(c + 0.5).to_u64()
 }
 
 /// Blade clump scatter on the linear slope plane (same density mask rules as

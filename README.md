@@ -6,9 +6,9 @@ back-light floor, ORM/env slots): 7 species
 (broadleaf/oak, conifer fir/spruce, shrub, columnar, maple, pine, bare) built
 from per-species multi-level branch skeletons (bole → scaffold limbs →
 secondary branches → twigs) wrapped in dense 3D leaf-cluster card volumes, 3
-LOD levels, 11 procedural RGBA atlases (1024²/512², RGB-dilated halo-free,
+LOD levels, 13 procedural RGBA atlases (1024²/512², RGB-dilated halo-free,
 seasonal spring/summer variants + grass/ground + dense grass-blade atlas +
-512² single-blade atlas) plus a standalone 256² rock
+512² single-blade atlas + 512² dry sage/rabbitbrush shrub atlas) plus a standalone 256² rock
 surface texture, 6 tileable 512×1024 bark
 albedo maps **plus 6 matching normal maps**, calibrated translucency/roughness/
 backlight-floor materials with a tested back-lit energy rule, per-species wind
@@ -23,8 +23,20 @@ v0.7.0 adds lacy near-LOD crowns for broadleaf and maple (twig-attached clusters
 `ground_cover_batch_blades` capped at 600), a vegetation-density-class species
 mix resolver (`species_mix_for`, `trees_for_cell`) and per-species leaf-flutter
 wind parameters (`flora_wind_flutter`).
+**v0.8.0** adds the Wave 12 **crown C** near recipe for broadleaf/maple
+(eroded-cluster single cards ×2 count / ×0.5 size, every cluster twig-attached,
+shell + interior split with interior tint **0.55**; near sky gap ~14.8–26.1 %,
+near ≤12k tris), the **conifer crown-base fix** (`crown_center_v8` =
+`crown_base_y + crown_h/2`), a **16-tri 8-blade low sward clump**
+(`blade_clump_mesh16`, 2-segment 32-tri option) with the **radial sward density
+profile** (12 / 7 / 1.5 clumps/m² at ≤5 / 5–12 / 12–22 m, ≈82.6k tris at 22 m)
+and low-clump wind, a **512² dry sage/rabbitbrush shrub atlas**
+(`ATLAS_SHRUB_DRY = 13`, +1 MiB → 56.25 MiB), SHRUB tri tiers 192 / 1,598 /
+4,292 + deterministic `shrub_scatter_for_cell`, and **soft tree gating**
+(`soft_trees_per_ha_gated`, `trees_for_cell_gated`, `street_tree_prior`,
+`landuse_class_of`) with `scrub_eligible` / `shrubs_for_cell`.
 
-Status: **v0.7.0** (Blood 0.0.19). Pure data library: no `needs`, no failures,
+Status: **v0.8.0** (Blood 0.0.19). Pure data library: no `needs`, no failures,
 no I/O, no GPU dependency. Dependencies `geom` and `png` (`Dep { name: "geom" }`,
 `Dep { name: "png" }`). No app/sky vocabulary.
 
@@ -315,6 +327,104 @@ crowns GO-partial, leaf ORM GO +8 MiB, 2048² atlases NO-GO, blades GO with
   records, `wind: blade_wind()` (base sway + blade flutter). N·V golden rim is
   NO-GO (rim comes from ORM transmission, not N·V).
 
+**v0.8.0 (Wave 12 Phase 3c — crown C, low sward clump, dry scrub, soft gating)**
+responds to Wave 12 Decision 7 (spike 0V GO; the literal 0V soft-tree formula
+double-counts `class_fracs.tree/shrub` on veg-dominant cells, so the gated form
+ships as the recommended one):
+
+- **Crown C near (broadleaf + maple default; `crown_c_applies`):** the v0.7
+  lacy near recipe becomes **variant B + all clusters twig-attached** —
+  `CROWN_ERODE_COUNT_K = 2.0`, `CROWN_ERODE_SIZE_K = 0.5` (broadleaf),
+  `CROWN_ERODE_SIZE_K_MAPLE = 0.80`, `CROWN_ERODE_SIZE_K_CONIFER = 0.62`,
+  `CROWN_ERODE_SIZE_K_C = 1.10`, `crown_c_size_k(sp)` → 0.55 broadleaf /
+  0.88 maple / 0.682 conifer; one card per leaf volume (`single_card`) with
+  per-card hue tile/normal jitter, all fill clusters anchored on the nearest
+  twig (`twig_all`). `split_interior_cards` splits cards into shell and
+  interior (`CROWN_INTERIOR_RF = 0.62`, `ty ∈ [0.10, 0.88]`), drawn with
+  **`CROWN_INTERIOR_TINT = 0.55`**; `build_crown_c(sp, seed, lod)` →
+  `CrownC { bark, cards (shell), interior, species, seed, lod }`,
+  `crown_c_merged(c)` merges shell+interior into the default `TreeParts.cards`
+  (band-contiguous), and `crown_c_probe(sp, seed, lod)` → `CrownCProbe`
+  reports gap/coverage, bark/shell/interior/total tris, interior fraction,
+  luma p80 shell/interior + ratio, back-lit sRGB peak, card quads/tiles/bands.
+  Multi-seed (broadleaf 101/137/255, maple 329/370/411, conifer 137/157/177):
+  gap **0.148–0.261** (band 0.14–0.30), total **9,076–11,132 tris** (gate ≤
+  12,000), interior fraction 0.50–0.73, luma ratio (albedo-only probe)
+  0.537–0.557 with the 0.55 tint (spike 0V rendered p20/p80 was 0.435–0.514 ≤
+  0.55), back-lit peak ≤ 0.527 sRGB (≤ 245/255), card tiles 9–15, shade bands
+  3–4. Fixture/reference seeds: broadleaf 137 gap 24.2 % / 10,042 tris
+  (bark 2,458 + shell 2,048 + interior 5,536), maple 370 gap 26.1 % / 9,446
+  tris, conifer forced-C 137 gap 17.4 % / 11,132 tris. Default `build_tree` =
+  `build_tree_v8`; v0.7 frozen as `build_tree_v7` / `crown_gap_probe_v7` /
+  `crown_coverage_v7` / `tree_structure_v7` / `tree_anchor_stats_v7`.
+- **Conifer crown-base fix:** `crown_center_v8(species, p)` uses
+  `crown_base_y(p) + crown_h/2` (conifer 137: base 2.571 m, old centre 14.587 m
+  = 1.35 H, new centre 6.684 m = 0.619 H; broadleaf/maple/columnar/pine/shrub
+  unchanged). Default v8 conifer keeps the closed-shell v0.6/v0.7 recipe at
+  all LODs with the fixed centre; `crown_center` (legacy) stays frozen for
+  v0.4–v0.7 fixture parity.
+- **Low sward clump + radial density** (`src/blades.blood`, `src/wind.blood`):
+  `blade_clump_mesh16(seed)` / `blade_clump_low_mesh(seed, 1)` → 8 ribbon
+  blades, **16 tris / 32 verts**, base y = 0, heights 0.341–0.428 m, sampling
+  `ATLAS_BLADE_GEO`; `blade_clump_low_mesh(seed, 2)` → 32 tris / 48 verts;
+  `blade_clump_low_mesh_ex(seed, segs, ring_r, h_k)` for tuned lawn tufts;
+  `blade_low_wind()` / `blade_low_wind_spec()` = base sway 0.085 m / 1.20
+  rad/s / 0.50 m, **no flutter**; `blade_wind()` unchanged. The 112-tri
+  16-blade `blade_clump_mesh` stays available. Radial sward helper:
+  `SWARD_NEAR/MID/OUTER_RADIUS_M = 5/12/22`, `SWARD_NEAR/MID/OUTER_DENSITY =
+  12/7/1.5` per m², `sward_density_at(r)`, `sward_radial_clumps(r)`
+  (22 m → 5,161.6 clumps), `sward_radial_tris(r, tris_per_clump)` (22 m × 16 =
+  **82,586 tris**; ×32 = 165,172).
+- **Dry scrub atlas + SHRUB tiers + scatter** (`src/textures.blood`,
+  `src/species_mix.blood`): `ATLAS_SHRUB_DRY = 13` 512² 2×2 atlas derived from
+  `ATLAS_SHRUB` with a fixed sage/rabbitbrush warm recolor (every opaque pixel
+  R ≥ G ≥ B; avg 97/90/71, mean saturation **0.266** in 0.18–0.33; 1,048,576 B
+  → texture set **58,982,400 B = 56.25 MiB**); `dry_shrub_atlas()`,
+  `dry_shrub_png()`, `dry_shrub_tint(kind, seed)` (4 kinds: sage, rabbitbrush,
+  dry olive, gold; R ≥ G ≥ B, sat 0.180–0.327, deterministic jitter),
+  `dry_shrub_tint_for(seed)`, `tint_saturation`, `DRY_SHRUB_COUNT = 4`.
+  `SHRUB_TRIS_FAR/MID/NEAR = 192 / 1,598 / 4,292` (seed 211; pinned in tests +
+  `flora_v8_measured.json`). Scrub helpers: `SCRUB_MIN_FRAC = 0.15`
+  (effective fraction `max(class_fracs.shrub, osm_scrub_frac)` — WorldCover
+  shrub is 0 on all baked fixtures, OSM `natural=scrub` carries Golden),
+  `scrub_frac`, `scrub_eligible`, `SCRUB_SHRUBS_PER_HA = 90`,
+  `SCRUB_CELL_CAP = 480`, `SCRUB_SPACING_M = 2.4`, `shrubs_for_cell(...)`,
+  `shrub_scatter_for_cell(seed, x0, z0, cell_m, shrub_frac, osm_scrub_frac,
+  per_ha, cap)` → `Vec<ShrubInstance { x, z, yaw, scale, seed, kind, tint }>`
+  (jittered, min spacing 2.4 m, scale 0.62–1.02, dry palette tint); caller
+  applies road/building/slope clearance and terrain seating.
+- **Soft tree gating** (`src/species_mix.blood`): `LANDUSE_NONE/RESIDENTIAL/
+  MIXED/INDUSTRIAL/CORE = 0..4`, `landuse_class_of(building_landuse_str)`,
+  `street_tree_prior(landuse, built_frac)` — residential 10→6 trees/ha across
+  built 0.35→0.85, mixed 3, industrial 1, core 0, all gated 0 at built ≤0.20
+  ramping to full at ≥0.40; `SoftTreeCell { trees_per_ha, tree_frac,
+  shrub_frac, built_frac, dominant_class, landuse_prior }`,
+  `soft_tree_cell_new(...)`, `soft_trees_per_ha_literal(c)` (literal 0V
+  `tph·clamp(tree+0.6·shrub,0,1) + prior`, double-counts on veg-dominant
+  cells), **`soft_trees_per_ha_gated(c)`** (recommended: veg-dominant
+  tree/scrub keep full `trees_per_ha + prior`, others literal),
+  `SOFT_BUILT_MIN_TPH = 2.0`, `trees_for_cell_gated(c, area_m2, cap)` (veg
+  cells need tph ≥ 1.0, built cells gated tph ≥ 2.0, else 0; round/clamp cap).
+  Real site grids (fixture `flora_v8_soft_sites.json`, generated by
+  `scripts/gen_soft_sites_fixture.py` from the app fixtures): app scatter
+  counts (spike 0V) **chicago_res 234 → 372** (kept veg 234/234 = 100 %,
+  built_added 138), **golden 269 → 410** (kept 267, +143), **chicago 0 → 53**
+  (+53), **chicago_ind 93 → 93** (+0); raw per-cell tree-unit totals
+  (no spatial filter): chicago 864→965, chicago_res 7,092→7,355 (+263),
+  chicago_ind 2,556→2,677 (+121), golden 3,636→3,810 (+174). Built-cell
+  landuse classes (fixture): chicago core 9/mixed 3, chicago_res res 2/mixed 3,
+  chicago_ind ind 6, golden mixed 6.
+- **Fixtures/tests/docs:** `flora_v8_measured.json` (9 crown C probes,
+  conifer base, 6 clump16 seeds, low wind, sward profile/totals, shrub tiers,
+  4 dry tints, dry atlas stats/sha, texture total), `flora_v8_textures.tsv`,
+  `atlas_shrub_dry.png`, `flora_v8_soft_sites.json` (1,600 cells + raw units +
+  0V app counts); `flora_v7_measured.json` keeps frozen v0.7 numbers (only its
+  `texture_memory_total` field tracks the current total). `--tiles-dir` now
+  writes the **27-PNG** bake matrix (27 PNG, 16,194,662 PNG bytes,
+  58,982,400 decoded bytes) + `manifest.tsv` + `NOTES.md`. **67 tests** pass on
+  a fresh workspace copy (`blood check .` + `BLOOD_NO_VERDICT_CACHE=1 blood
+  test . --release`).
+
 ## Contract
 
 Everything lives in `namespace flora` (files `src/flora.blood`,
@@ -322,8 +432,8 @@ Everything lives in `namespace flora` (files `src/flora.blood`,
 `src/ground.blood`, `src/wind.blood`, plus the v0.7 modules
 `src/leaf_orm.blood`, `src/blades.blood`, `src/species_mix.blood`). Output is
 metres, +y up, local base at origin (ground y = 0). Recipe output is
-byte-deterministic for `(species, seed, lod)`; fixtures pin the v0.7.0 output
-and frozen v0.6.0/v0.5.1/v0.4/v0.3 output. Textures are deterministic
+byte-deterministic for `(species, seed, lod)`; fixtures pin the v0.8.0 output
+and frozen v0.7.0/v0.6.0/v0.5.1/v0.4/v0.3 output. Textures are deterministic
 PNG-encodable RGBA8.
 
 ### Constants
@@ -343,6 +453,8 @@ PNG-encodable RGBA8.
 | `ATLAS_COUNT` | 9 | Number of leaf/ground atlases (0..8). |
 | `ATLAS_ROCK` | 10 | Standalone 256² opaque rock surface texture (`leaf_atlas(ATLAS_ROCK)`; not mip-blended with grass). |
 | `ATLAS_GRASS_BLADES` | 11 | Dense 512² grass-blade atlas for `grass_clump_mesh` (2×2 tiles, 4 bands, binary alpha, RGB-dilated). |
+| `ATLAS_BLADE_GEO` | 12 | 512² single-blade atlas for `blade_clump_mesh` / `blade_clump_mesh16` (2×2 tiles, 4 bands, binary alpha, RGB-dilated). |
+| `ATLAS_SHRUB_DRY` | 13 | v0.8 512² dry sage/rabbitbrush scrub atlas (2×2 tiles, derived from `ATLAS_SHRUB`, R ≥ G ≥ B, +1 MiB). |
 | `BARK_BROADLEAF` … `BARK_BARE` | 0..5 | Bark keys (`BARK_MAPLE`, `BARK_CONIFER`, `BARK_PINE`, `BARK_COLUMNAR`, `BARK_BARE`). |
 | `BARK_COUNT` | 6 | Number of bark textures. |
 | `ATLAS_TILE` | 256 | Tile edge in px for every leaf/ground atlas and the rock surface. |
@@ -384,6 +496,10 @@ normalised), `WIND_AMP_MIN = 0.03`, `WIND_AMP_MAX = 0.10`, `WIND_FREQ_MIN = 0.80
   Unknown species → broadleaf.
 - `grass_clump_wind() -> WindSpec` — `{0.085, 1.20, 0.50, [1,0]}`
   (`height = GRASS_CLUMP_HEIGHT_MAX`, the tallest clump).
+- `blade_low_wind() -> BladeWind` / `blade_low_wind_spec() -> WindSpec` —
+  v0.8 low sward clump wind: `{amp 0.085, freq 1.20, height 0.50}` with
+  **`flutter_amp = 0`, `flutter_freq = 0`** (base sway only; no blade flutter
+  on the dense low sward). `blade_wind()` keeps its `0.030 / 6.2` flutter.
 - `wind_spec_valid(w) -> bool` — mirror of gpu3d `wind_valid`: finite, `amp >= 0`,
   `freq > 0`, `height > 0`, non-zero finite XZ dir.
 - `wind_bend(height, local_y) -> f32` — `0` at/below base, quadratic ramp,
@@ -423,7 +539,14 @@ kinds `ATLAS_BROADLEAF = 0`, `ATLAS_MAPLE = 1`, `ATLAS_CONIFER = 2`,
 surface `ATLAS_ROCK = 10` (256², 1×1 tile, opaque), and the dense grass-blade
 atlas `ATLAS_GRASS_BLADES = 11` (512², 2×2 tiles, 4 shade bands, ~300 thin
 arching blades per tile, 58–59 % opaque, binary alpha, RGB-dilated; kept
-separate from `ATLAS_GROUND` so clump blade mips never mix with tussock tiles).
+separate from `ATLAS_GROUND` so clump blade mips never mix with tussock tiles),
+`ATLAS_BLADE_GEO = 12` (512² single-blade geometry atlas), and the v0.8
+**`ATLAS_SHRUB_DRY = 13`** (512² 2×2 dry sage/rabbitbrush shrub atlas derived
+from `ATLAS_SHRUB` by a fixed recolor: every opaque pixel R ≥ G ≥ B, avg
+(97,90,71), mean saturation 0.266; 1,048,576 B; `dry_shrub_atlas()`,
+`dry_shrub_png()`, `dry_shrub_tint(kind, seed)` 4-kind palette with
+saturation 0.180–0.327, `dry_shrub_tint_for(seed)`, `tint_saturation`).
+`texture_memory_total()` = **58,982,400 B = 56.25 MiB**.
 Dimensions: broadleaf,
 maple, conifer, broadleaf_spring are 1024² with 4×4 tiles of
 `ATLAS_TILE = 256`; ovate, pine, shrub, maple_spring, ground, grass_blades are
@@ -663,7 +786,11 @@ New v0.4.0 bark primitives (UVs: u around × `u_rep` tiles, v in
 `build_tree(species, seed, lod)` returns `TreeParts { params, bark, cards,
 slots }` where `slots` is empty for v5 (far trees carry `bark` + `cards`).
 `build_tree_v5` is the explicit entry; `build_v5_meshes(species, seed, lod)`
-returns `(MeshBuf, CardMesh)` without `TreeParts`.
+returns `(MeshBuf, CardMesh)` without `TreeParts`. **v0.8 default:** near
+broadleaf/maple use crown C (`build_crown_c` / `crown_c_merged`, interior split
+with `CROWN_INTERIOR_TINT = 0.55`; `build_tree_v8` = default `build_tree`),
+near conifer keeps the closed shell with the `crown_center_v8` base fix, and
+the v0.7 recipe is frozen as `build_tree_v7`.
 
 - **Near (`LOD_NEAR`)**: full growth-model skeleton (limbs, secondaries, whorl
   boughs, twigs, root flare/buttress roots; bark ~1,600–2,540 tris for trees)
@@ -787,8 +914,27 @@ maple 0.307 vs 0.899; near window card-centre fraction 0.0004 (broadleaf) / 0
   12–15 crossed thin blade cards, 2 tris each, base y = 0, up-biased normals
   (`~0.98`), `ATLAS_GRASS_BLADES` tiles, golden-angle card placement, top
   sheared outward/biassed per card. Constants: `GRASS_CLUMP_CARDS_MIN/MAX =
-  12/15`, `GRASS_CLUMP_HEIGHT_MIN/MAX = 0.30/0.50`, `GRASS_CLUMP_TRIS_MIN/MAX =
+  `12/15`, `GRASS_CLUMP_HEIGHT_MIN/MAX = 0.30/0.50`, `GRASS_CLUMP_TRIS_MIN/MAX =
   18/36`, `GRASS_CLUMP_VARIANTS = 3`, `GRASS_CLUMPS_MAX = 400`.
+- **Low sward clump (v0.8):** `LOW_BLADE_COUNT = 8`, `LOW_CLUMP_TRIS_1SEG = 16`,
+  `LOW_CLUMP_VERTS_1SEG = 32`, `LOW_CLUMP_TRIS_2SEG = 32`,
+  `LOW_CLUMP_VERTS_2SEG = 48`; `blade_clump_mesh16(seed)` /
+  `blade_clump_low_mesh(seed, segs)` — 8 ribbon blades from `ATLAS_BLADE_GEO`,
+  one segment → **16 tris / 32 verts**, base y = 0, heights 0.341–0.428 m;
+  `blade_clump_low_mesh_ex(seed, segs, ring_r, h_k)` for caller tuning (lawn
+  tuft e.g. ring 0.18 m, h_k 0.65); `blade_clump16_tris/verts(seed)` return
+  the pinned counts; `blade_low_wind()` / `blade_low_wind_spec()` = base sway
+  only (no flutter). The 16-blade 112-tri `blade_clump_mesh` stays available.
+- **Radial sward density helper (v0.8):** `SWARD_NEAR_RADIUS_M = 5`,
+  `SWARD_MID_RADIUS_M = 12`, `SWARD_OUTER_RADIUS_M = 22`,
+  `SWARD_NEAR_DENSITY = 12`, `SWARD_MID_DENSITY = 7`,
+  `SWARD_OUTER_DENSITY = 1.5` clumps/m²; `sward_density_at(radius_m)` (≤5 m
+  → 12, 5–12 m → 7, 12–22 m → 1.5, >22 m/negative → 0);
+  `sward_radial_clumps(max_radius_m)` (22 m → 5,161.637 clumps) and
+  `sward_radial_tris(max_radius_m, tris_per_clump)` (22 m × 16 = **82,586
+  tris**; ×32 = 165,172; 2.3–2.5× the v0.7 clump budget — selved to 16-tri
+  clumps). The app/terrain scatter implements the radial placement; flora
+  exports the density/total helpers.
 - `@derive(Copy) pub struct LitterMesh { mesh: MeshBuf, seed: u64, atlas: u64,
   tris: u64 }`; `litter_mesh(seed)` — 1–3 flat quads (2–6 tris, `litter_tris`),
   y 0.010–0.035 m, slight tilt, up-biased normals, random `ATLAS_BROADLEAF`
@@ -1030,14 +1176,23 @@ anchors).
 
 Card-based foliage remains cards: at hero closeup individual cards read as
 flat textured quads, crossed pairs/triples show planar facets, and leaf
-atlases are painterly 2D sprites rather than geometry. v0.7.0 adds lacy near
-crowns for broadleaf/maple (near-only; mid/far and other species stay on the
-v0.6 closed shell), 2×1024² leaf ORM atlases with a transmission mask, 16-blade
-112-tri geometric grass clumps with a 512² single-blade atlas and 600-clump
-scatter cap, a density-class species-mix resolver, and leaf-flutter wind
-params — texture set 55.25 MiB with atlases ≤1024² (no 2048², 0d NO-GO).
+atlases are painterly 2D sprites rather than geometry. v0.8.0 defaults
+broadleaf/maple near to crown C (eroded single twig-attached cards, shell +
+interior 0.55 tint; near 9.1–11.1k tris, sky gap 14.8–26.1 %), fixes the
+conifer crown centre (`crown_base_y + crown_h/2`), adds the 16-tri 8-blade low
+sward clump + radial density profile (12/7/1.5 per m²; 82.6k tris at 22 m),
+a 512² dry shrub atlas (+1 MiB), SHRUB tiers 192/1,598/4,292, deterministic
+`shrub_scatter_for_cell`, and soft tree gating (`soft_trees_per_ha_gated`,
+`trees_for_cell_gated`, `street_tree_prior`); texture set **56.25 MiB** with
+atlases ≤1024² (no 2048², 0d NO-GO). The v0.7 lacy recipe stays frozen as
+`build_tree_v7`; mid/far LODs and non-broadleaf/maple/conifer species remain
+byte-identical to v0.7.
 
-Lacy recipe limits (KI-32): the ×0.60 card shrink (×0.91 maple) is tuned on
+v0.8 crown C limits (KI-39): the albedo-only luma probe reads 0.537–0.557
+with the 0.55 interior tint (spike 0V's rendered p20/p80 ratio measured
+0.435–0.514 ≤ 0.55); crown C defaults only broadleaf/maple near, while
+`crown_c_probe` / `build_crown_c` also force conifer C for gate reproduction.
+Lacy near crowns (KI-32, v0.7 frozen): the ×0.60 card shrink (×0.91 maple) is tuned on
 the 0d reference seeds. Broadleaf 137/101/255 land at 14.8/16.2/15.5 % gap
 (mean 15.5 %, coverage 0.845); maple 8.0/14.9/14.4 % (coverage 0.85–0.92).
 Other seeds vary: broadleaf fixture seed 101 is 16.2 %, maple fixture seed
@@ -1140,5 +1295,5 @@ tint silhouette, no hysteresis); the v0.6 branch window intentionally opens
 the near lower crown (mid/far stay closed) so near/mid silhouettes differ
 slightly; the frozen v0.5.1/v0.4 recipes remain available and unchanged.
 Vision verdicts and residual limits are recorded in `docs/known-issues.md`
-(KI-13..KI-25 carried, KI-26..KI-31 v0.6, KI-32..KI-38 v0.7) and
-`tests/fixtures/NOTES.md`.
+(KI-13..KI-25 carried, KI-26..KI-31 v0.6, KI-32..KI-38 v0.7 frozen,
+KI-39..KI-44 v0.8) and `tests/fixtures/NOTES.md`.

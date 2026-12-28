@@ -51,6 +51,11 @@ pub const ATLAS_GRASS_BLADES: u64 = 11
 /// The dense blade atlas is allocated after the 9 base atlases (0..8), the
 /// rock surface (10) and the grass blade atlas (11).
 pub const ATLAS_GRASS_BLADES_ID: u64 = 11
+/// v0.8 dry-scrub shrub atlas: 512² 2×2 tiles (4 shade bands) derived from
+/// `ATLAS_SHRUB` with a sage/rabbitbrush dry palette (R ≥ G ≥ B, warm
+/// grey-olive; +1 MiB). Its own texture so a green shrub atlas tint alone
+/// never stays lush on dry Golden scrub.
+pub const ATLAS_SHRUB_DRY: u64 = 13u64
 
 /// Bark texture kinds.
 pub const BARK_BROADLEAF: u64 = 0
@@ -137,7 +142,7 @@ pub fn LeafAtlas.tile_count(a: LeafAtlas) -> u64 {
 /// top-left), inset by 1 px against filter bleed into neighbouring tiles.
 /// Out-of-range tiles wrap modulo the tile count; unknown kinds clamp to 0.
 pub fn atlas_tile_rect(kind: u64, tile: u64) -> [f32; 4] {
-    let k = if kind < ATLAS_COUNT || kind == ATLAS_ROCK || kind == ATLAS_GRASS_BLADES || kind == ATLAS_BLADE_GEO { kind } else { 0u64 }
+    let k = if kind < ATLAS_COUNT || kind == ATLAS_ROCK || kind == ATLAS_GRASS_BLADES || kind == ATLAS_BLADE_GEO || kind == ATLAS_SHRUB_DRY { kind } else { 0u64 }
     let d = atlas_dims(k)
     let w = d[0]
     let h = d[1]
@@ -260,6 +265,7 @@ pub fn atlas_dims(kind: u64) -> [u64; 4] {
     if kind == ATLAS_ROCK { return [256u64, 256u64, 1u64, 1u64] }
     if kind == ATLAS_GRASS_BLADES { return [512u64, 512u64, 2u64, 2u64] }
     if kind == ATLAS_BLADE_GEO { return [512u64, 512u64, 2u64, 2u64] }
+    if kind == ATLAS_SHRUB_DRY { return [512u64, 512u64, 2u64, 2u64] }
     let k = if kind < ATLAS_COUNT { kind } else { 0u64 }
     if k == ATLAS_BROADLEAF || k == ATLAS_MAPLE || k == ATLAS_CONIFER || k == ATLAS_BROADLEAF_SPRING {
         [1024u64, 1024u64, 4u64, 4u64]
@@ -271,9 +277,10 @@ pub fn atlas_dims(kind: u64) -> [u64; 4] {
 /// Total bytes for all 9 leaf/ground atlases + the standalone rock surface
 /// (256x256) + the dense grass-blade atlas (512x512) + the v0.7 single-blade
 /// geometry atlas (512x512, 1 MiB) + the two 1024² leaf ORM atlases
-/// (broadleaf, maple; 8 MiB) + all 6 bark albedo + 6 bark normal maps (one
-/// instance of each texture kind; a consumer need only upload the species it
-/// draws). v0.7.0 = 57,933,824 B ≈ 55.25 MiB.
+/// (broadleaf, maple; 8 MiB) + the v0.8 dry shrub atlas (512², 1 MiB) + all 6
+/// bark albedo + 6 bark normal maps (one instance of each texture kind; a
+/// consumer need only upload the species it draws). v0.8.0 = 58,982,400 B
+/// ≈ 56.25 MiB.
 pub fn texture_memory_total() -> u64 {
     let t = 0u64
     let k = 0u64
@@ -281,7 +288,7 @@ pub fn texture_memory_total() -> u64 {
         t += leaf_atlas_bytes(k)
         k += 1u64
     }
-    t + BARK_COUNT * (bark_bytes() + bark_normal_bytes()) + 256u64 * 256u64 * 4u64 + leaf_atlas_bytes(ATLAS_GRASS_BLADES) + leaf_atlas_bytes(ATLAS_BLADE_GEO) + leaf_orm_memory_total()
+    t + BARK_COUNT * (bark_bytes() + bark_normal_bytes()) + 256u64 * 256u64 * 4u64 + leaf_atlas_bytes(ATLAS_GRASS_BLADES) + leaf_atlas_bytes(ATLAS_BLADE_GEO) + leaf_atlas_bytes(ATLAS_SHRUB_DRY) + leaf_orm_memory_total()
 }
 
 /// PNG-encodes leaf/ground atlas `kind` (8-bit RGBA, straight alpha) via
@@ -301,6 +308,83 @@ pub fn bark_png(kind: u64) -> Vec<u8> {
 pub fn bark_normal_png(kind: u64) -> Vec<u8> {
     let b = bark_normal(kind)
     png.encode(png.Image { w: b.w, h: b.h, rgba: b.rgba.clone() })
+}
+
+// ---------------------------------------------------------------- dry scrub palette (v0.8)
+
+/// Dry Golden scrub palette (linear albedo multipliers applied to the shrub
+/// atlas): 4 kinds — sage, rabbitbrush, dry olive, gold rabbitbrush. Every
+/// tint keeps R ≥ G ≥ B and HSV saturation (max−min)/max in 0.18–0.33.
+pub const DRY_SHRUB_COUNT: u64 = 4u64
+
+pub fn dry_shrub_tint(kind: u64, seed: u64) -> [f32; 3] {
+    let base: [f64; 3] = if kind % 4u64 == 0u64 { [1.00, 0.97, 0.82] }
+        else if kind % 4u64 == 1u64 { [1.10, 1.02, 0.74] }
+        else if kind % 4u64 == 2u64 { [0.98, 0.94, 0.76] }
+        else { [1.14, 1.06, 0.78] }
+    // small deterministic brightness jitter (keeps channel order + saturation)
+    let j = 0.94 + 0.12 * hash_unit(seed, 0xD4B0u64 + kind, 1u64)
+    let mut_r = base[0] * j
+    let mut_g = base[1] * j
+    if mut_g > mut_r { mut_g = mut_r * 0.995 }
+    let mut_b = base[2] * j
+    if mut_b > mut_g { mut_b = mut_g * 0.995 }
+    [mut_r.to_f32(), mut_g.to_f32(), mut_b.to_f32()]
+}
+
+/// Deterministic palette pick for a shrub instance seed (kind = hash mod 4).
+pub fn dry_shrub_tint_for(seed: u64) -> [f32; 3] {
+    let kind = hash_u(seed, 0x5A9Bu64, 1u64) % DRY_SHRUB_COUNT
+    dry_shrub_tint(kind, seed)
+}
+
+/// HSV saturation `(max - min) / max` of a tint multiplier.
+pub fn tint_saturation(t: [f32; 3]) -> f64 {
+    let mx = std.f64.max(t[0].to_f64(), std.f64.max(t[1].to_f64(), t[2].to_f64()))
+    let mn = std.f64.min(t[0].to_f64(), std.f64.min(t[1].to_f64(), t[2].to_f64()))
+    if mx <= 1.0e-9 { 0.0 } else { (mx - mn) / mx }
+}
+
+priv fn dry_clamp_u8(x: f64) -> u8 {
+    let c = if x < 0.0 { 0.0 } else if x > 255.0 { 255.0 } else { x }
+    (c + 0.5).to_u64().to_u8()
+}
+
+/// Dry Golden scrub atlas: the 512² `ATLAS_SHRUB` leaf atlas re-paletted to
+/// warm sage/rabbitbrush grey-olive (luma-preserving desaturation with +R,
+/// −B, channel order forced R ≥ G ≥ B). 512² × 4 = 1,048,576 B (+1 MiB);
+/// kind `ATLAS_SHRUB_DRY = 13`, 2×2 tiles = 4 shade bands. Clears alpha.
+pub fn dry_shrub_atlas() -> LeafAtlas {
+    let src = leaf_atlas(ATLAS_SHRUB)
+    let n = src.w * src.h
+    let out = Vec.with_capacity<u8>(n * 4u64)
+    let i = 0u64
+    while i < n {
+        let at = i * 4u64
+        let r = src.rgba[at].to_f64()
+        let g = src.rgba[at + 1u64].to_f64()
+        let b = src.rgba[at + 2u64].to_f64()
+        let a = src.rgba[at + 3u64]
+        let l = 0.299 * r + 0.587 * g + 0.114 * b
+        let k = 0.22
+        let mut_r = l * 1.05 + (r - l) * k + 8.0
+        let mut_g = l * 1.00 + (g - l) * k + 2.0
+        let mut_b = l * 0.90 + (b - l) * k - 2.0
+        if mut_g > mut_r { mut_g = mut_r - 1.0 }
+        if mut_b > mut_g { mut_b = mut_g - 1.0 }
+        out.push(dry_clamp_u8(mut_r))
+        out.push(dry_clamp_u8(mut_g))
+        out.push(dry_clamp_u8(mut_b))
+        out.push(a)
+        i += 1u64
+    }
+    LeafAtlas { kind: ATLAS_SHRUB_DRY, w: src.w, h: src.h, tiles_x: src.tiles_x, tiles_y: src.tiles_y, rgba: out }
+}
+
+/// PNG export of the dry scrub atlas (fixture / asset bake).
+pub fn dry_shrub_png() -> Vec<u8> {
+    let a = dry_shrub_atlas()
+    png.encode(png.Image { w: a.w, h: a.h, rgba: a.rgba.clone() })
 }
 
 // ---------------------------------------------------------------- pixel tools
@@ -1516,6 +1600,9 @@ pub fn leaf_atlas(kind: u64) -> LeafAtlas {
     }
     if kind == ATLAS_BLADE_GEO {
         return blade_geo_atlas()
+    }
+    if kind == ATLAS_SHRUB_DRY {
+        return dry_shrub_atlas()
     }
     let k = if kind < ATLAS_COUNT || kind == ATLAS_GRASS_BLADES { kind } else { ATLAS_BROADLEAF }
     let d = atlas_dims(k)

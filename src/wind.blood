@@ -132,6 +132,13 @@ pub fn grass_clump_wind() -> WindSpec {
     WindSpec { amp: 0.085f32, freq: 1.20f32, height: 0.50f32, dir: WIND_DIR_DEFAULT, flutter_amp: bw.flutter_amp, flutter_freq: bw.flutter_freq }
 }
 
+/// Wind spec for the low (16-tri 8-blade) sward clump as a `WindSpec`:
+/// base sway 0.085 m / 1.20 rad/s / 0.50 m, dir +X, **no flutter**
+/// (`flutter_amp = 0`, `flutter_freq = 0`) — gpu3d `Wind.new(...)` path.
+pub fn blade_low_wind_spec() -> WindSpec {
+    WindSpec { amp: 0.085f32, freq: 1.20f32, height: 0.50f32, dir: WIND_DIR_DEFAULT, flutter_amp: 0.0f32, flutter_freq: 0.0f32 }
+}
+
 /// True when `w` satisfies gpu3d v0.14 `wind_valid`: all fields finite,
 /// `amp >= 0`, `freq > 0`, `height > 0`, `dir` non-zero in XZ,
 /// `flutter_amp >= 0`, and `flutter_freq >= 0` (a positive flutter_amp needs

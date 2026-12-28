@@ -3386,7 +3386,7 @@ pub struct TreeParts {
 /// tint-slot silhouettes live in `build_tree_legacy`). Unknown species ids
 /// clamp to broadleaf. `textures_for(species)` names the atlases to upload.
 pub fn build_tree(species: u64, seed: u64, lod: u64) -> TreeParts {
-    build_tree_v7(species, seed, lod)
+    build_tree_v8(species, seed, lod)
 }
 
 /// Legacy v0.3 opaque flat-shaded geometry (tint slots only, no textures or

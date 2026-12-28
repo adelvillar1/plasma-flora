@@ -310,9 +310,25 @@ priv fn cbez(a: geom.Vec3, m: geom.Vec3, e: geom.Vec3, s: f64) -> geom.Vec3 {
     )
 }
 
-/// Crown centre used for the card normal rule and shade field.
+/// Frozen legacy crown centre (v0.4–v0.7): `trunk_h + crown_h/2` for every
+/// non-shrub species. NOTE: for conifers `tree_params.trunk_h` is 0.97 H
+/// (the leader fraction), not the crown base (crown base = `crown_base_y(p)`
+/// ≈ 0.14–0.24 H for conifers), so this legacy helper puts the conifer crown
+/// centre far above the crown; kept unchanged for frozen fixture parity. New
+/// v0.8 builds use `crown_center_v8`.
 pub fn crown_center(species: u64, p: TreeParams) -> geom.Vec3 {
     let mid_y = if species == SPECIES_SHRUB { p.height * 0.5 } else { p.trunk_h + p.crown_h * 0.5 }
+    let f = if p.height > 1.0e-9 { mid_y / p.height } else { 0.0 }
+    v3(p.lean_x * f + p.crown_ox * 0.5, mid_y, p.lean_z * f + p.crown_oz * 0.5)
+}
+
+/// v0.8 crown centre: `crown_base_y(p) + crown_h * 0.5` (conifer crown base
+/// fix). For broadleaf/maple/columnar/pine/bare/shrub this equals the legacy
+/// value (`crown_h = height - trunk_h`, shrub base 0); for conifer it moves
+/// the centre from ~1.4 H to the actual crown mid-height (~0.57 H), fixing
+/// the card normal rule and shade field.
+pub fn crown_center_v8(species: u64, p: TreeParams) -> geom.Vec3 {
+    let mid_y = crown_base_y(p) + p.crown_h * 0.5
     let f = if p.height > 1.0e-9 { mid_y / p.height } else { 0.0 }
     v3(p.lean_x * f + p.crown_ox * 0.5, mid_y, p.lean_z * f + p.crown_oz * 0.5)
 }
@@ -402,10 +418,16 @@ priv struct CardCtx {
     /// v0.7 lacy near crown: anchor-hugging leaf clusters on scaffold limbs
     /// and a mid/inner-biased fill layer mix, opening sky gaps in the crown.
     pub lacy: bool
+    /// v0.8 crown C: every crown-fill cluster anchors on the nearest
+    /// branch/twig point (no outer-shell sampling).
+    pub twig_all: bool
+    /// v0.8 crown C: one eroded-cluster card per leaf volume (×2 count, ×0.5
+    /// card size) instead of 2-3 per volume.
+    pub single_card: bool
 }
 
 priv fn card_ctx_new(atlas: u64, crown_c: geom.Vec3, move track: AnchorTrack, size_k: f64) -> CardCtx {
-    CardCtx { bands: card_bands_new(), track: track, atlas: atlas, crown_c: crown_c, size_k: size_k, floor_y: 0.0, skip_below_y: 0.0, count_k: 1.0, lacy: false }
+    CardCtx { bands: card_bands_new(), track: track, atlas: atlas, crown_c: crown_c, size_k: size_k, floor_y: 0.0, skip_below_y: 0.0, count_k: 1.0, lacy: false, twig_all: false, single_card: false }
 }
 
 /// Random card axis: biased upward with up to `tilt_max` radians of tilt.

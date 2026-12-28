@@ -1,16 +1,101 @@
-## Burn-down status (2026-12-27) — v0.7.0
+## Burn-down status (2026-12-28) — v0.8.0
 
-38 KI rows (KI-1..KI-38): 31 historical rows carried forward with v0.6.0
-status noted, 7 new rows (KI-32..KI-38), all accepted/documented, 0 open.
-Version v0.7.0 (Blood 0.0.19); evidence: fresh workspace copy `blood check .`
-+ `BLOOD_NO_VERDICT_CACHE=1 blood test .` **61/61 passed**, scratch numeric
-probe `~/.hermes/cache/scratch/flora-v7-dev/ws/probe7`, and spike 0d scratch
-sheets `~/.hermes/cache/scratch/wave11-spike-0d/out/` (`sheet_crown_lacy.png`,
-`sheet_atlas_ab.png`, `sheet_blade_cards.png`, `sheet_dapple.png`,
-`sheet_backlit.png`; the v0.7 library reproduces the 0d broadleaf lacy recipe
-numerically — v0.7 scratch numeric/vision checks recorded in KI-38).
+44 KI rows (KI-1..KI-44): 38 historical rows carried forward with v0.7.0
+status noted, 6 new rows (KI-39..KI-44), all accepted/documented, 0 open.
+Version v0.8.0 (Blood 0.0.19); evidence: fresh workspace copy `blood check .`
++ `BLOOD_NO_VERDICT_CACHE=1 blood test . --release` **67/67 passed**, scratch
+numeric probes `~/.hermes/cache/scratch/flora-v7-dev/ws/probe8` / `probe8b`,
+and spike 0V scratch evidence `~/.hermes/cache/scratch/wave12-spike-0V/`
+(`SPIKE.md`, render sheets `out/sheet_crowns_*.png`, `sheet_sward_*.png`,
+`sheet_shrubs.png`, app scatter log `out/probe_app.txt`).
 
-### v0.7.0 rows (new: 7)
+### v0.8.0 rows (new: 6)
+
+- **KI-39 — Crown C near crowns: broadleaf/maple default only, albedo-only
+  luma probe 0.537–0.557 vs 0.55 tint, no fresh v0.8 render pass (Medium).**
+  `crown_c_applies` defaults crown C only for broadleaf/maple at `LOD_NEAR`
+  (conifer/columnar/shrub/pine/bare and mid/far stay v0.6/v0.7; conifer gets
+  the crown-base fix). Recipe: eroded single cards ×2 count / ×0.5 size
+  (broadleaf 0.55, maple 0.88, conifer 0.682 after the 1.10 C factor), all
+  clusters twig-attached, shell/interior split (`rf < 0.62`, `ty ∈ [0.10,
+  0.88]`) with `CROWN_INTERIOR_TINT = 0.55`. Multi-seed gates: gap 14.8–26.1 %
+  (band 0.14–0.30; conifer seed 157 14.76 % is 0.14 % under the spike's 14.9 %
+  after the centre fix), total tris 9,076–11,132 (≤12,000), interior fraction
+  0.50–0.73, back-lit peak ≤0.527 sRGB (≤245/255). The library's albedo-only
+  `card_mesh_luma_p80` ratio reads **0.537–0.557** with the 0.55 tint (slightly
+  above 0.55 due to interior tile/band sampling); spike 0V's rendered
+  p20/p80 measured **0.435–0.514 ≤ 0.55**. Vision evidence is the 0V spike
+  sheets only (no fresh v0.8 gpu3d multi-sheet render pass in this version).
+  `crown_c_probe` / `build_crown_c` force conifer C for reproducible gates,
+  while default conifer stays the closed-shell variant.
+- **KI-40 — Conifer crown-base fix changes conifer cards at all LODs vs v0.7
+  (Low).** Legacy `crown_center` used `trunk_h + crown_h/2`; conifer `trunk_h`
+  is 0.97 H, placing the centre at 1.35–1.40 H (above the tree). v0.8
+  `crown_center_v8 = crown_base_y + crown_h/2` (seed 137: 2.571 + 8.227/2 =
+  6.684 m = 0.619 H vs legacy 14.587 m). Broadleaf/maple/columnar/pine/shrub
+  centres are unchanged. Default conifer v8 differs from `build_tree_v7` at
+  near/mid/far (shade field + card normals move), so v0.7 parity tests compare
+  `build_tree_v7` explicitly; `crown_center` stays frozen for v0.4–v0.7
+  fixtures.
+- **KI-41 — Low sward clump + radial density helper: placement lives app-side,
+  16-tri clump is coarse at close range (Medium).** `blade_clump_mesh16`
+  (8 ribbon blades, 1 segment) is 16 tris / 32 verts, base y = 0, heights
+  0.341–0.428 m; 2-segment option is 32 tris / 48 verts; `blade_low_wind()`
+  disables flutter. `sward_density_at` / `sward_radial_clumps` /
+  `sward_radial_tris` encode the 12 / 7 / 1.5 per m² profile (≤5 / 5–12 /
+  12–22 m; 22 m → 5,161.637 clumps, **82,586 tris** at 16-tri; 165,172 at
+  32-tri), but the actual radial scatter placement stays app/terrain-side (the
+  0V probe used `w12_sward_records_band`). Clumps have no LOD/mip/collision
+  handling; the 112-tri 16-blade clump remains for hero/closeup use.
+- **KI-42 — Dry shrub atlas recolor is fixed, not ecological; SHRUB tiers pinned
+  on one seed (Low).** `ATLAS_SHRUB_DRY = 13` is `ATLAS_SHRUB` re-paletted with
+  a fixed luma-preserving warm recolor (every opaque pixel R ≥ G ≥ B; avg
+  97/90/71, mean saturation 0.266; 1,048,576 B; texture set 58,982,400 B =
+  56.25 MiB). `dry_shrub_tint` has 4 deterministic kinds (sat 0.180–0.327,
+  R ≥ G ≥ B) via linear albedo multipliers; the green shrub tint alone would
+  not dry out on Golden scrub. `SHRUB_TRIS_FAR/MID/NEAR = 192 / 1,598 / 4,292`
+  are measured on seed 211 and stable (recipe unchanged; other seeds vary
+  slightly); `shrub_scatter_for_cell` is deterministic with 2.4 m spacing,
+  90 shrubs/ha × effective scrub fraction, cap 480, but does not itself filter
+  roads/buildings/slope or seat on terrain — caller responsibility. WorldCover
+  shrub is 0 on all baked fixtures, so OSM `natural=scrub` drives Golden
+  eligibility (106 cells ≥ 0.15).
+- **KI-43 — Soft tree gating: gated vs literal formula, built threshold 2 tph,
+  raw per-cell units vs app spatial scatter, landuse is bundle-derived
+  (Medium).** `soft_trees_per_ha_literal` (literal 0V formula) double-counts
+  `class_fracs.tree/shrub` on veg-dominant cells (`trees_per_ha` already
+  includes the fraction); `soft_trees_per_ha_gated` keeps full `trees_per_ha`
+  for tree/scrub-dominant cells and applies the literal formula (plus street
+  prior) otherwise. Prior table: residential 10→6 trees/ha across built
+  0.35→0.85, mixed 3, industrial 1, core 0, ramped 0→full over built
+  0.20→0.40. Built cells need gated tph ≥ 2.0 (`SOFT_BUILT_MIN_TPH`), veg
+  cells ≥ 1.0. Fixture `flora_v8_soft_sites.json` (generated by
+  `scripts/gen_soft_sites_fixture.py` from the app's read-only per-site veg
+  grids) records all 1,600 cells, per-cell raw tree-unit totals, built-cell
+  landuse classes, and spike 0V app-scatter counts: **chicago_res 234 → 372**
+  (≥350 AC; kept veg 100 %, +138), **golden 269 → 410** (kept 267, +143),
+  **chicago 0 → 53**, **chicago_ind 93 → 93**; raw per-cell units (before
+  terrain/road/building filters) chicago 864→965, res 7,092→7,355 (+263),
+  ind 2,556→2,677 (+121), golden 3,636→3,810 (+174) — the industrial raw +121
+  is filtered out in the app (spatial/scatter gates), which is why app
+  built_added is 0. Landuse classes are derived per cell from building
+  `landuse` + footprint coverage/height because the veg grid carries no
+  landuse field; a production bake should emit a per-cell class.
+- **KI-44 — v0.8 fixtures/tests: 67 tests, 27-PNG bake, fixture PNG set for
+  app re-bake (Low).** `flora_v8_measured.json` pins 9 crown C probes, conifer
+  base, 6 clump16 seeds, low wind, sward profile/totals, shrub tiers, 4 dry
+  tints, dry atlas stats/sha, texture total; `flora_v8_textures.tsv` +
+  `atlas_shrub_dry.png` (512², 69,461 PNG B, sha `ba879af1…`); `--tiles-dir`
+  writes **27 PNGs** (16,194,662 PNG bytes; decoded 58,982,400 B = 56.25 MiB)
+  + `manifest.tsv` + `NOTES.md`. Existing 61 tests: only intentional v0.8
+  default changes touched (crown C near card/tri budgets, coverage thresholds,
+  texture memory 56.25 MiB, v0.7 recipe tests switched to explicit frozen v7
+  functions). v0.5/v0.6 fixtures stay byte-identical; v7 fixture only updates
+  `texture_memory_total` (current total) via the generator. App must re-bake
+  the 6 new/changed tiles in Phase 5 (atlas_shrub_dry new; tile list unchanged
+  otherwise) and implement radial sward scatter + soft gating.
+
+### v0.7.0 rows (carried; status 2026-12-27 v0.7.0)
 
 - **KI-32 — Lacy near crowns: broadleaf/maple only, seed variance, maple
   size ×0.91 (Medium).** `lacy_crown_applies` is true only for broadleaf/maple
@@ -467,3 +552,9 @@ multiple vision rounds (see `tests/fixtures/NOTES.md`).
 | KI-36 | 2026-12-27 | Low | 2048² atlases NO-GO (stay ≤1024²); dapple is broad card-shadow blobs not sun flecks; N·V golden rim NO-GO; backlit ORM peak unclipped ~219,189,115 | `texture_memory_total`, `leaf_orm`, backlit recipe | 0d `sheet_dapple.png` / `sheet_backlit.png` + peak check |
 | KI-37 | 2026-12-27 | Low | gpu3d v0.14 wiring (`leaf_transmission`, `Wind.flutter_*`, `cutout_lod_max`, SSR opt) stays app-side; flora GPU-free; no fresh v0.7 render rig | README v0.14 recipe; `src/wind.blood`, `src/blades.blood` | API/field tests + gpu3d v0.14 README cross-check |
 | KI-38 | 2026-12-27 | Medium | v0.7 vision evidence = 0d spike sheets + numeric probes, not a fresh multi-sheet gpu3d v0.14 pass; lacy partial GO, blades thin at distance | whole library + spike 0d | 0d sheets `wave11-spike-0d/out/sheet_*.png` + v0.7 probe7 |
+| KI-39 | 2026-12-28 | Medium | Crown C default broadleaf/maple near only; albedo-only luma ratio 0.537–0.557 vs 0.55 tint (spike render 0.435–0.514); gap 14.8–26.1 %; no fresh v0.8 render pass | `build_crown_c`, `split_interior_cards`, `crown_c_probe`, `CROWN_*` | 9-probe fixture + spike 0V `sheet_crowns_*.png` + 0V `SPIKE.md` |
+| KI-40 | 2026-12-28 | Low | Conifer crown centre moved from 1.35–1.40 H to 0.619 H; conifer cards differ from v0.7 at all LODs | `crown_center_v8`, `build_tree_v8` conifer path | conifer base probe + v8 parity test |
+| KI-41 | 2026-12-28 | Medium | 16-tri 8-blade low clump + 2-seg 32-tri; radial sward 12/7/1.5 per m² → 5,161.6 clumps / 82,586 tris at 22 m; placement app-side, no LOD/mip/collision | `src/blades.blood`, `sward_*`, `blade_low_wind*` | clump/sward unit tests + `flora_v8_measured.json` + spike 0V sward sheets |
+| KI-42 | 2026-12-28 | Low | Dry shrub atlas fixed warm recolor (mean sat 0.266); 4 dry tints 0.180–0.327; SHRUB tiers 192/1,598/4,292 (seed 211); scatter deterministic 2.4 m spacing, 480 cap, caller filters | `ATLAS_SHRUB_DRY`, `dry_shrub_*`, `SHRUB_TRIS_*`, `shrub_scatter_for_cell` | dry atlas/palette/tier/scatter tests + fixture shas + spike 0V `sheet_shrubs.png` |
+| KI-43 | 2026-12-28 | Medium | Soft gating: literal 0V formula double-counts veg-dominant cells → gated form; built tph ≥ 2; landuse bundle-derived; raw units vs app spatial counts (ind +121 raw filtered to 0) | `soft_trees_per_ha_*`, `street_tree_prior`, `trees_for_cell_gated`, `landuse_class_of` | 1,600-cell fixture test + 0V `probe_app.txt`: res 234→372, golden 269→410, chicago 0→53, ind 93→93 |
+| KI-44 | 2026-12-28 | Low | 67 tests; 27-PNG bake (16,194,662 PNG B; decoded 58,982,400 B); v7 fixture only texture total updated; app re-bake/radial sward/soft gating pending Phase 5 | fixtures `flora_v8_*`, `atlas_shrub_dry.png`, `scripts/gen_soft_sites_fixture.py` | fresh-copy `blood check` + 67/67 tests + `--tiles-dir` manifest |

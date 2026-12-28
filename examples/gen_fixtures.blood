@@ -9,7 +9,7 @@
 /// single-blade atlas (`atlas_blade_geo.png`) + 2×1024² leaf ORM atlases
 /// (`leaf_orm_broadleaf.png`, `leaf_orm_maple.png`) + 6 bark albedo + 6 bark
 /// normal maps, `flora_textures.tsv`, `flora_bark.tsv`,
-/// `flora_v7_textures.tsv`, and `flora_v4_measured.json` /
+/// `flora_v7_textures.tsv`, `flora_v8_textures.tsv`, and `flora_v4_measured.json` /
 /// `flora_v5_measured.json` / `flora_v6_measured.json` (frozen) /
 /// `flora_v7_measured.json` (lacy crowns, ORM, blade clumps/scatter, species
 /// mix, flutter, batch120, anchors). `--tiles-dir` writes the 26-PNG bake
@@ -1049,9 +1049,9 @@ priv fn gen_measured_v7() -> str {
     let sp = 0u64
     while sp < 6u64 {
         let seed = 101u64 + sp * 57u64
-        let g = crown_gap_probe(sp, seed, LOD_NEAR)
+        let g = crown_gap_probe_v7(sp, seed, LOD_NEAR)
         let g6 = crown_gap_probe_v6(sp, seed, LOD_NEAR)
-        let tp = build_tree(sp, seed, LOD_NEAR)
+        let tp = build_tree_v7(sp, seed, LOD_NEAR)
         let tp6 = build_tree_v6(sp, seed, LOD_NEAR)
         out.push_str("  {\"species\": ${sp}, \"seed\": ${seed}, \"applies\": ${if lacy_crown_applies(sp, LOD_NEAR) { 1u64 } else { 0u64 }}, \"near_tris\": ${tree_parts_tris(tp)}, \"near_tris_v6\": ${tree_parts_tris(tp6)}, \"near_cards\": ${tree_parts_card_tris(tp)}, \"cov_mean\": ${fmt_dec(g.coverage_mean, 5)}, \"cov_min\": ${fmt_dec(cov_min_of(sp, seed), 5)}, \"env_gap\": ${fmt_dec(1.0 - g.coverage_mean, 5)}, \"span_gap\": ${fmt_dec(g.gap_mean, 5)}, \"env_gap_v6\": ${fmt_dec(1.0 - g6.coverage_mean, 5)}}")
         if sp + 1u64 < 6u64 { out.push_str(",\n") } else { out.push_str("\n") }
@@ -1066,9 +1066,9 @@ priv fn gen_measured_v7() -> str {
         let spx = rsps[ri]
         let j = 0u64
         while j < 3u64 {
-            let g = crown_gap_probe(spx, refs[j], LOD_NEAR)
+            let g = crown_gap_probe_v7(spx, refs[j], LOD_NEAR)
             let g6 = crown_gap_probe_v6(spx, refs[j], LOD_NEAR)
-            let tp = build_tree(spx, refs[j], LOD_NEAR)
+            let tp = build_tree_v7(spx, refs[j], LOD_NEAR)
             out.push_str("  {\"species\": ${spx}, \"seed\": ${refs[j]}, \"cov_mean\": ${fmt_dec(g.coverage_mean, 5)}, \"env_gap\": ${fmt_dec(1.0 - g.coverage_mean, 5)}, \"span_gap\": ${fmt_dec(g.gap_mean, 5)}, \"near_tris\": ${tree_parts_tris(tp)}, \"cov_mean_v6\": ${fmt_dec(g6.coverage_mean, 5)}, \"env_gap_v6\": ${fmt_dec(1.0 - g6.coverage_mean, 5)}}")
             if !(ri == 1u64 && j == 2u64) { out.push_str(",\n") } else { out.push_str("\n") }
             j += 1u64
@@ -1182,9 +1182,9 @@ priv fn gen_measured_v7() -> str {
     let i2 = 0u64
     while i2 < tree_instances_count(ti) {
         let pl = ti.placements[i2]
-        let t2 = tree_parts_tris(build_tree(pl.species, pl.seed, pl.lod))
+        let t2 = tree_parts_tris(build_tree_v7(pl.species, pl.seed, pl.lod))
         if pl.lod == LOD_FAR { ftr += t2 } else if pl.lod == LOD_MID { mtr += t2 } else { ntr += t2 }
-        vt += tree_parts_verts(build_tree(pl.species, pl.seed, pl.lod))
+        vt += tree_parts_verts(build_tree_v7(pl.species, pl.seed, pl.lod))
         i2 += 1u64
     }
     out.push_str(" \"batch120\": {\"count\": ${tree_instances_count(ti)}, \"near_tris\": ${ntr}, \"mid_tris\": ${mtr}, \"far_tris\": ${ftr}, \"tris\": ${ntr + mtr + ftr}, \"verts\": ${vt}, \"groups\": ${instanced_mesh_groups(ti)}, \"draws\": ${instanced_draw_count(ti)}},\n")
@@ -1198,7 +1198,7 @@ priv fn gen_measured_v7() -> str {
     let i3 = 0u64
     while i3 < 120u64 {
         let pl = tn.placements[i3]
-        ntr2 += tree_parts_tris(build_tree(pl.species, pl.seed, LOD_NEAR))
+        ntr2 += tree_parts_tris(build_tree_v7(pl.species, pl.seed, LOD_NEAR))
         i3 += 1u64
     }
     out.push_str(" \"batch_near120\": {\"count\": ${tree_instances_count(tn)}, \"tris\": ${ntr2}, \"draws\": ${instanced_draw_count(tn)}},\n")
@@ -1214,7 +1214,7 @@ priv fn gen_measured_v7() -> str {
         let kk = 0u64
         while kk < 24u64 {
             let seed = 2000u64 + kk * 61u64 + spa * 17u64
-            let a = tree_anchor_stats(spa, seed)
+            let a = tree_anchor_stats_v7(spa, seed)
             let p = tree_params(spa, seed)
             if a.clusters < cmin { cmin = a.clusters }
             if a.clusters > cmax { cmax = a.clusters }
@@ -1234,8 +1234,100 @@ priv fn gen_measured_v7() -> str {
     out.to_str() ?? "{}"
 }
 
+priv fn dry_atlas_stats_json() -> str {
+    let a = dry_shrub_atlas()
+    let pb = dry_shrub_png()
+    let on = 0u64
+    let rsum = 0u64
+    let gsum = 0u64
+    let bsum = 0u64
+    let order_ok = 0u64
+    let ssum = 0.0
+    let i = 0u64
+    while i < a.w * a.h {
+        let at = i * 4u64
+        if a.rgba[at + 3u64] >= 128u8 {
+            let rr = a.rgba[at].to_u64()
+            let gg = a.rgba[at + 1u64].to_u64()
+            let bb = a.rgba[at + 2u64].to_u64()
+            on += 1u64
+            rsum += rr; gsum += gg; bsum += bb
+            if rr >= gg && gg >= bb { order_ok += 1u64 }
+            let mx = std.f64.max(rr.to_f64(), std.f64.max(gg.to_f64(), bb.to_f64()))
+            let mn = std.f64.min(rr.to_f64(), std.f64.min(gg.to_f64(), bb.to_f64()))
+            if mx > 1.0e-9 { ssum += (mx - mn) / mx }
+        }
+        i += 1u64
+    }
+    let of = if on > 0u64 { on.to_f64() } else { 1.0 }
+    "{\"kind\": ${a.kind}, \"w\": ${a.w}, \"h\": ${a.h}, \"tiles\": ${a.tile_count()}, \"bytes\": ${a.rgba.len()}, \"png_bytes\": ${pb.len()}, \"png_sha256\": \"${sha_hex(pb)}\", \"opaque\": ${on}, \"avg_r\": ${rsum / on}, \"avg_g\": ${gsum / on}, \"avg_b\": ${bsum / on}, \"mean_sat\": ${fmt_dec(ssum / of, 4)}, \"order_ok\": ${order_ok}}"
+}
+
+priv fn gen_v8_textures_tsv() -> str {
+    let tsv = std.bytes.Bytes.new()
+    tsv.push_str("name\tkind\tw\th\tbytes\tpng_bytes\tsha256\tnote\n")
+    let a = dry_shrub_atlas()
+    let pb = dry_shrub_png()
+    tsv.push_str("atlas_shrub_dry.png\t${a.kind}\t${a.w}\t${a.h}\t${a.rgba.len()}\t${pb.len()}\t${sha_hex(pb)}\t512² 2x2 dry sage/rabbitbrush shrub atlas (R>=G>=B), shade bands baked\n")
+    tsv.to_str() ?? ""
+}
+
+priv fn gen_measured_v8() -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\n \"provenance\": \"captured from the flora v0.8.0 crown C / low clump / radial sward / dry shrub / soft gating implementation (Blood 0.0.19) by examples/gen_fixtures.blood; see tests/fixtures/NOTES.md\",\n")
+    // crown C probes (multi-seed per species).
+    out.push_str(" \"crown_c\": [\n")
+    let sps: [u64; 3] = [SPECIES_BROADLEAF, SPECIES_MAPLE, SPECIES_CONIFER]
+    let seeds: [u64; 9] = [101u64, 137u64, 255u64, 329u64, 370u64, 411u64, 137u64, 157u64, 177u64]
+    let k = 0u64
+    while k < 9u64 {
+        let si = k / 3u64
+        let p = crown_c_probe(sps[si], seeds[k], LOD_NEAR)
+        out.push_str("  {\"species\": ${p.species}, \"seed\": ${p.seed}, \"gap\": ${fmt_dec(p.gap, 5)}, \"coverage_mean\": ${fmt_dec(p.coverage_mean, 5)}, \"bark_tris\": ${p.bark_tris}, \"shell_tris\": ${p.shell_tris}, \"interior_tris\": ${p.interior_tris}, \"total_tris\": ${p.total_tris}, \"interior_frac\": ${fmt_dec(p.interior_frac, 4)}, \"luma_shell\": ${fmt_dec(p.shell_luma_p80, 5)}, \"luma_interior\": ${fmt_dec(p.interior_luma_p80, 5)}, \"luma_ratio\": ${fmt_dec(p.luma_ratio_p80, 5)}, \"backlit_srgb\": ${fmt_dec(p.backlit_peak_srgb, 5)}, \"card_quads\": ${p.card_quads}, \"card_tiles\": ${p.card_tiles}, \"card_bands\": ${p.card_bands}}")
+        if k + 1u64 < 9u64 { out.push_str(",\n") } else { out.push_str("\n") }
+        k += 1u64
+    }
+    out.push_str(" ],\n")
+    // conifer crown base fix.
+    let pco = tree_params(SPECIES_CONIFER, 137u64)
+    let cc_old = crown_center(SPECIES_CONIFER, pco)
+    let cc_new = crown_center_v8(SPECIES_CONIFER, pco)
+    out.push_str(" \"conifer_base\": {\"height\": ${fmt_dec(pco.height, 4)}, \"trunk_h\": ${fmt_dec(pco.trunk_h, 4)}, \"crown_h\": ${fmt_dec(pco.crown_h, 4)}, \"crown_base_y\": ${fmt_dec(crown_base_y(pco), 4)}, \"center_legacy_y\": ${fmt_dec(cc_old.y, 4)}, \"center_v8_y\": ${fmt_dec(cc_new.y, 4)}},\n")
+    // low 16-tri clumps.
+    out.push_str(" \"clump16\": [\n")
+    let cs = 0u64
+    while cs < 6u64 {
+        let g = blade_clump_mesh16(cs)
+        let b = mesh_bounds(g.mesh)
+        out.push_str("  {\"seed\": ${cs}, \"cards\": ${g.cards}, \"tris\": ${mesh_tris(g.mesh)}, \"verts\": ${mesh_verts(g.mesh)}, \"height\": ${fmt_dec(g.height, 4)}, \"min_y\": ${fmt_dec(b.min_y, 5)}, \"max_y\": ${fmt_dec(b.max_y, 4)}}")
+        if cs + 1u64 < 6u64 { out.push_str(",\n") } else { out.push_str("\n") }
+        cs += 1u64
+    }
+    out.push_str(" ],\n")
+    let lw = blade_low_wind()
+    out.push_str(" \"low_wind\": {\"amp\": ${fmt_dec(lw.amp.to_f64(), 4)}, \"freq\": ${fmt_dec(lw.freq.to_f64(), 4)}, \"height\": ${fmt_dec(lw.height.to_f64(), 4)}, \"flutter_amp\": ${fmt_dec(lw.flutter_amp.to_f64(), 4)}, \"flutter_freq\": ${fmt_dec(lw.flutter_freq.to_f64(), 4)}},\n")
+    out.push_str(" \"sward\": {\"d0\": ${fmt_dec(sward_density_at(0.0), 3)}, \"d5\": ${fmt_dec(sward_density_at(5.0), 3)}, \"d5_01\": ${fmt_dec(sward_density_at(5.01), 3)}, \"d12\": ${fmt_dec(sward_density_at(12.0), 3)}, \"d12_01\": ${fmt_dec(sward_density_at(12.01), 3)}, \"d22\": ${fmt_dec(sward_density_at(22.0), 3)}, \"d22_01\": ${fmt_dec(sward_density_at(22.01), 3)}, \"clumps22\": ${fmt_dec(sward_radial_clumps(22.0), 3)}, \"tris22_16\": ${sward_radial_tris(22.0, 16u64)}, \"clumps5\": ${fmt_dec(sward_radial_clumps(5.0), 3)}, \"clumps12\": ${fmt_dec(sward_radial_clumps(12.0), 3)}},\n")
+    // shrub tiers + dry palette/atlas.
+    let sh_far = tree_structure(SPECIES_SHRUB, 211u64, LOD_FAR)
+    let sh_mid = tree_structure(SPECIES_SHRUB, 211u64, LOD_MID)
+    let sh_near = tree_structure(SPECIES_SHRUB, 211u64, LOD_NEAR)
+    out.push_str(" \"shrub_tiers\": {\"far\": ${sh_far.bark_tris + sh_far.card_tris}, \"mid\": ${sh_mid.bark_tris + sh_mid.card_tris}, \"near\": ${sh_near.bark_tris + sh_near.card_tris}},\n")
+    out.push_str(" \"dry_tints\": [\n")
+    let dk = 0u64
+    while dk < 4u64 {
+        let tt = dry_shrub_tint(dk, 17u64)
+        out.push_str("  {\"kind\": ${dk}, \"r\": ${fmt_dec(tt[0].to_f64(), 4)}, \"g\": ${fmt_dec(tt[1].to_f64(), 4)}, \"b\": ${fmt_dec(tt[2].to_f64(), 4)}, \"sat\": ${fmt_dec(tint_saturation(tt), 4)}}")
+        if dk + 1u64 < 4u64 { out.push_str(",\n") } else { out.push_str("\n") }
+        dk += 1u64
+    }
+    out.push_str(" ],\n")
+    out.push_str(" \"dry_atlas\": ${dry_atlas_stats_json()},\n")
+    out.push_str(" \"texture_memory_total\": ${texture_memory_total()}\n}\n")
+    out.to_str() ?? "{}"
+}
+
 priv fn cov_min_of(sp: u64, seed: u64) -> f64 {
-    crown_coverage(sp, seed, LOD_NEAR).min_view
+    crown_coverage_v7(sp, seed, LOD_NEAR).min_view
 }
 
 priv fn srgb_lin_f(v: u64) -> f32 {
@@ -1296,6 +1388,9 @@ fn main() -> u8 {
         if !save_text("tests/fixtures/flora_v5_measured.json", gen_measured_v5()) { ok = false }
         if !save_text("tests/fixtures/flora_v6_measured.json", gen_measured_v6()) { ok = false }
         if !save_text("tests/fixtures/flora_v7_measured.json", gen_measured_v7()) { ok = false }
+        if !save_bytes("tests/fixtures/atlas_shrub_dry.png", dry_shrub_png()) { ok = false }
+        if !save_text("tests/fixtures/flora_v8_textures.tsv", gen_v8_textures_tsv()) { ok = false }
+        if !save_text("tests/fixtures/flora_v8_measured.json", gen_measured_v8()) { ok = false }
         if ok { say("flora fixtures written\n") } else { say("flora fixtures FAILED\n") }
         if ok { 0u8 } else { 1u8 }
     }
@@ -1340,6 +1435,9 @@ priv fn write_tiles_dir(dir: str) -> bool needs { std.sys.Fs } {
     if !save_tile(dir.clone(), "leaf_orm_broadleaf.png", leaf_orm_png(ATLAS_BROADLEAF), o0.w, o0.h, mut mf) { ok = false }
     let o1 = leaf_orm_atlas(ATLAS_MAPLE)
     if !save_tile(dir.clone(), "leaf_orm_maple.png", leaf_orm_png(ATLAS_MAPLE), o1.w, o1.h, mut mf) { ok = false }
+    // v0.8: dry sage/rabbitbrush shrub atlas (512², 1 MiB).
+    let da = dry_shrub_atlas()
+    if !save_tile(dir.clone(), "atlas_shrub_dry.png", dry_shrub_png(), da.w, da.h, mut mf) { ok = false }
     // Bark albedo + normal maps.
     let b = 0u64
     while b < BARK_COUNT {
@@ -1351,9 +1449,9 @@ priv fn write_tiles_dir(dir: str) -> bool needs { std.sys.Fs } {
     }
     if !save_text(std.path.join(dir.clone(), "manifest.tsv".clone()), mf.to_str() ?? "") { ok = false }
     let notes = std.bytes.Bytes.new()
-    notes.push_str("# Baked flora tiles (`flora` v0.7.0)\n\n")
+    notes.push_str("# Baked flora tiles (`flora` v0.8.0)\n\n")
     notes.push_str("Generated by the library itself — do not hand-edit. Written by\n`blood run --release flora.main -- --tiles-dir <dir>`.\n\n")
-    notes.push_str("Bake matrix: 26 PNGs — 9 leaf/ground atlases (4x1024² + 5x512²), standalone 256² rock, 512² dense grass-blade atlas, 512² single-blade atlas (`ATLAS_BLADE_GEO`), 2x1024² leaf ORM atlases (`leaf_orm_broadleaf.png`, `leaf_orm_maple.png`; R inner-leaf AO, G roughness, B 0, A transmission mask; upload linear, clamp, mips), 6 bark albedo + 6 bark normal maps (512x1024). Decoded base-level bytes: 57,933,824 B = 55.25 MiB (v0.6 46.25 MiB + 8 MiB ORM + 1 MiB blade atlas). `manifest.tsv` pins name, dimensions, decoded/PNG byte sizes and sha256. `flora` stays GPU-free; see README for the gpu3d v0.14 draw recipe (leaf_transmission, wind flutter, cutout_lod_max).\n")
+    notes.push_str("Bake matrix: 27 PNGs — 9 leaf/ground atlases (4x1024² + 5x512²), standalone 256² rock, 512² dense grass-blade atlas, 512² single-blade atlas (`ATLAS_BLADE_GEO`), 2x1024² leaf ORM atlases (`leaf_orm_broadleaf.png`, `leaf_orm_maple.png`; R inner-leaf AO, G roughness, B 0, A transmission mask; upload linear, clamp, mips), 512² dry sage/rabbitbrush shrub atlas (`ATLAS_SHRUB_DRY`, R>=G>=B, mean saturation 0.27), 6 bark albedo + 6 bark normal maps (512x1024). Decoded base-level bytes: 58,982,400 B = 56.25 MiB (v0.6 46.25 MiB + 8 MiB ORM + 1 MiB blade atlas + 1 MiB dry shrub atlas). `manifest.tsv` pins name, dimensions, decoded/PNG byte sizes and sha256. `flora` stays GPU-free; see README for the gpu3d v0.14/v0.15 draw recipe (leaf_transmission, wind flutter, cutout_lod_max).\n")
     if !save_text(std.path.join(dir.clone(), "NOTES.md".clone()), notes.to_str() ?? "") { ok = false }
     ok
 }

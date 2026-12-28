@@ -143,3 +143,228 @@ pub fn clump_density_for(dominant_class: u64, veg_fraction: f64) -> f64 {
     let d = k * vf
     if d < 0.0 { 0.0 } else if d > 1.0 { 1.0 } else { d }
 }
+
+// ================================================================ v0.8 soft tree gating
+
+/// Built-context landuse prior classes (Wave 12 Decision 7d).
+pub const LANDUSE_NONE: u8 = 0u8
+pub const LANDUSE_RESIDENTIAL: u8 = 1u8
+pub const LANDUSE_MIXED: u8 = 2u8
+pub const LANDUSE_INDUSTRIAL: u8 = 3u8
+pub const LANDUSE_CORE: u8 = 4u8
+/// Built-dominant cells need at least this gated density (trees/ha) before
+/// the app places street trees there (spike 0V).
+pub const SOFT_BUILT_MIN_TPH: f64 = 2.0
+
+/// Maps a building `landuse` string to a prior class: residential/industrial
+/// /commercial-family → prior class, unknown → `LANDUSE_NONE`. Core vs mixed
+/// is decided by the cell's built coverage/height in the caller's cell
+/// classifier (see README).
+pub fn landuse_class_of(name: str) -> u8 {
+    if name == "residential" || name == "apartments" || name == "house" || name == "dormitory" {
+        LANDUSE_RESIDENTIAL
+    } else if name == "industrial" || name == "railway" || name == "warehouse" || name == "transportation" || name == "construction" {
+        LANDUSE_INDUSTRIAL
+    } else if name == "commercial" || name == "retail" || name == "office" || name == "civic" || name == "university" || name == "school" || name == "religious" || name == "shelter" || name == "hospital" {
+        LANDUSE_MIXED
+    } else {
+        LANDUSE_NONE
+    }
+}
+
+priv fn mix_clamp_range(x: f64, lo: f64, hi: f64) -> f64 {
+    if !mix_finite(x) { lo } else if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+/// Street-tree prior (trees/ha) for a built cell of `landuse` class:
+/// residential built cells 6–10 (10 at built_frac ≤ 0.35 falling linearly to
+/// 6 at ≥ 0.85), mixed 3, industrial 1, core 0. Gated by built fraction: 0
+/// below 0.20, ramps to full at 0.40, so non-built cells get no prior.
+pub fn street_tree_prior(landuse: u8, built_frac: f64) -> f64 {
+    let bf = mix_clamp_range(built_frac, 0.0, 1.0)
+    let gate = mix_clamp_range((bf - 0.20) / 0.20, 0.0, 1.0)
+    if gate <= 0.0 { return 0.0 }
+    if landuse == LANDUSE_CORE { return 0.0 }
+    if landuse == LANDUSE_RESIDENTIAL {
+        let k = mix_clamp_range((bf - 0.35) / 0.50, 0.0, 1.0)
+        return (10.0 - 4.0 * k) * gate
+    }
+    if landuse == LANDUSE_MIXED { 3.0 * gate }
+    else if landuse == LANDUSE_INDUSTRIAL { 1.0 * gate }
+    else { 0.0 }
+}
+
+/// One vegetation cell's inputs to the Wave 12 soft tree gate: density-grid
+/// `trees_per_ha`, class fractions (`tree`, `shrub`, `built`), dominant class
+/// code (0..5, used for the veg-dominant flag — note the baked fixture's
+/// dominant_class is not always the argmax of `class_fracs`), landuse class
+/// code (`LANDUSE_*`) and the `built` fraction.
+@derive(Copy)
+pub struct SoftTreeCell {
+    pub trees_per_ha: f64
+    pub tree_frac: f64
+    pub shrub_frac: f64
+    pub built_frac: f64
+    pub dominant_class: u64
+    pub landuse_prior: u8
+}
+
+/// Constructor for a soft tree gate cell (class_fracs tree/shrub/built +
+/// landuse_prior + built_frac + dominant class code).
+pub fn soft_tree_cell_new(
+    trees_per_ha: f64, tree_frac: f64, shrub_frac: f64, built_frac: f64,
+    dominant_class: u64, landuse_prior: u8
+) -> SoftTreeCell {
+    SoftTreeCell {
+        trees_per_ha: trees_per_ha, tree_frac: tree_frac, shrub_frac: shrub_frac,
+        built_frac: built_frac, dominant_class: dominant_class, landuse_prior: landuse_prior
+    }
+}
+
+/// Literal Wave 12 Decision 7d formula:
+/// `trees_per_ha * clamp(tree + 0.6*shrub, 0, 1) + street_tree_prior(landuse, built_frac)`.
+/// On veg-dominant cells the bundle's `trees_per_ha` is already
+/// `100 * max(osm_cover, wc_tree_frac)`, so the multiplicative factor
+/// double-counts that fraction; prefer `soft_trees_per_ha_gated`.
+pub fn soft_trees_per_ha_literal(c: SoftTreeCell) -> f64 {
+    let gate = mix_clamp_range(c.tree_frac + 0.6 * c.shrub_frac, 0.0, 1.0)
+    let tph = if !mix_finite(c.trees_per_ha) || c.trees_per_ha < 0.0 { 0.0 } else { c.trees_per_ha }
+    let v = tph * gate + street_tree_prior(c.landuse_prior, c.built_frac)
+    if !mix_finite(v) || v < 0.0 { 0.0 } else { v }
+}
+
+/// Recommended gate-preserving soft tree density: veg-dominant cells
+/// (dominant_class = tree or scrub) keep their full `trees_per_ha` plus the
+/// street-tree prior; all other cells use the literal formula (so built cells
+/// gain the street-tree prior scaled by any tree/shrub fraction).
+pub fn soft_trees_per_ha_gated(c: SoftTreeCell) -> f64 {
+    let veg_dom = c.dominant_class == VEG_CLASS_TREE || c.dominant_class == VEG_CLASS_SCRUB
+    if veg_dom {
+        let tph = if !mix_finite(c.trees_per_ha) || c.trees_per_ha < 0.0 { 0.0 } else { c.trees_per_ha }
+        let v = tph + street_tree_prior(c.landuse_prior, c.built_frac)
+        if !mix_finite(v) || v < 0.0 { 0.0 } else { v }
+    } else {
+        soft_trees_per_ha_literal(c)
+    }
+}
+
+/// Tree count for a cell with the soft gate applied: veg-dominant
+/// (tree/scrub) cells need `trees_per_ha >= TREE_MIX_MIN_TREES_PER_HA` (1.0);
+/// built-dominant cells need the gated density `>= SOFT_BUILT_MIN_TPH` (2.0)
+/// (spike 0V street-tree threshold); other classes get 0. Rounds
+/// `tph * area_m2 / 10000` clamped to `cap`.
+pub fn trees_for_cell_gated(c: SoftTreeCell, area_m2: f64, cap: u64) -> u64 {
+    let tph = soft_trees_per_ha_gated(c)
+    if c.dominant_class == VEG_CLASS_TREE || c.dominant_class == VEG_CLASS_SCRUB {
+        if tph >= TREE_MIX_MIN_TREES_PER_HA { trees_for_cell(tph, area_m2, cap) } else { 0u64 }
+    } else if c.dominant_class == VEG_CLASS_BUILT {
+        if tph >= SOFT_BUILT_MIN_TPH { trees_for_cell(tph, area_m2, cap) } else { 0u64 }
+    } else {
+        0u64
+    }
+}
+
+// ================================================================ v0.8 scrub layer
+
+/// Minimum scrub fraction for a cell to be scrub-eligible (Decision 7c:
+/// `max(class_fracs.shrub, osm_scrub_frac) >= 0.15`; WorldCover shrub is 0 on
+/// all baked fixtures so OSM `natural=scrub` carries Golden).
+pub const SCRUB_MIN_FRAC: f64 = 0.15
+/// Shrub scatter density per hectare at scrub fraction 1.0 (spike 0V).
+pub const SCRUB_SHRUBS_PER_HA: f64 = 90.0
+/// Per-cell shrub cap (spike 0V).
+pub const SCRUB_CELL_CAP: u64 = 480u64
+/// Minimum shrub instance spacing (metres, spike 0V).
+pub const SCRUB_SPACING_M: f64 = 2.4
+/// Canonical SHRUB species tri counts by LOD (v0.8 probe pins them):
+/// far 192 / mid 1,598 / near 4,292.
+pub const SHRUB_TRIS_FAR: u64 = 192u64
+pub const SHRUB_TRIS_MID: u64 = 1598u64
+pub const SHRUB_TRIS_NEAR: u64 = 4292u64
+
+/// Effective scrub fraction `max(class_fracs.shrub, osm_scrub_frac)` clamped
+/// to `[0, 1]` (NaN → 0).
+pub fn scrub_frac(shrub_frac: f64, osm_scrub_frac: f64) -> f64 {
+    let a = mix_clamp_range(shrub_frac, 0.0, 1.0)
+    let b = mix_clamp_range(osm_scrub_frac, 0.0, 1.0)
+    if a > b { a } else { b }
+}
+
+/// Scrub eligibility: effective scrub fraction ≥ `SCRUB_MIN_FRAC` (0.15).
+pub fn scrub_eligible(shrub_frac: f64, osm_scrub_frac: f64) -> bool {
+    scrub_frac(shrub_frac, osm_scrub_frac) >= SCRUB_MIN_FRAC
+}
+
+/// Deterministic shrub count for a cell: 0 unless eligible; otherwise
+/// `round(per_ha * scrub_frac * area_m2 / 10000)` clamped to `cap`
+/// (`cap == 0` → `SCRUB_CELL_CAP`; NaN/non-positive area → 0).
+pub fn shrubs_for_cell(
+    shrub_frac: f64, osm_scrub_frac: f64, area_m2: f64, per_ha: f64, cap: u64
+) -> u64 {
+    if !scrub_eligible(shrub_frac, osm_scrub_frac) { return 0u64 }
+    if !mix_finite(area_m2) || area_m2 <= 0.0 || !mix_finite(per_ha) || per_ha <= 0.0 { return 0u64 }
+    let cap_eff = if cap == 0u64 { SCRUB_CELL_CAP } else { cap }
+    let raw = per_ha * scrub_frac(shrub_frac, osm_scrub_frac) * area_m2 / 10000.0
+    if !mix_finite(raw) || raw >= cap_eff.to_f64() { return cap_eff }
+    let n = std.f64.floor(raw + 0.5)
+    if n <= 0.0 { 0u64 } else { n.to_u64() }
+}
+
+/// One deterministically scattered shrub instance in a cell (local x/z in
+/// centimetres-scale metres in the cell frame, yaw rad, uniform scale, seed,
+/// dry palette kind 0..3 and linear dry tint).
+@derive(Copy)
+pub struct ShrubInstance {
+    pub x: f64
+    pub z: f64
+    pub yaw: f64
+    pub scale: f64
+    pub seed: u64
+    pub kind: u64
+    pub tint: [f32; 3]
+}
+
+/// Deterministic dry-scrub scatter inside one cell `[x0, x0+cell_m] ×
+/// [z0, z0+cell_m]`: count from `shrubs_for_cell` (per_ha = 90/ha at
+/// `per_ha`, cap 480), jittered candidates hash-seeded from `(seed, cell
+/// seed, attempt)` with minimum spacing `SCRUB_SPACING_M` (2.4 m), dry
+/// palette kind + tint via `dry_shrub_tint`, yaw uniform, scale 0.62–1.02.
+/// Returns instances in candidate order; deterministic. Caller applies
+/// road/building/slope clearance and height seating.
+pub fn shrub_scatter_for_cell(
+    seed: u64, x0: f64, z0: f64, cell_m: f64,
+    shrub_frac: f64, osm_scrub_frac: f64, per_ha: f64, cap: u64
+) -> Vec<ShrubInstance> {
+    let out = Vec.with_capacity<ShrubInstance>(0u64)
+    if !mix_finite(cell_m) || cell_m <= 0.0 { return out }
+    let n = shrubs_for_cell(shrub_frac, osm_scrub_frac, cell_m * cell_m, per_ha, cap)
+    if n == 0u64 { return out }
+    let attempts = n * 12u64
+    let cell_seed = hash_u(seed, ((x0 + 100000.0) * 100.0).to_u64(), ((z0 + 100000.0) * 100.0).to_u64())
+    let a = 0u64
+    while a < attempts && out.len() < n {
+        let h = hash_u(cell_seed, a, 0x5C2B5EEDu64)
+        let ux = hash_unit(h, 0x11u64, 1u64)
+        let uz = hash_unit(h, 0x22u64, 2u64)
+        let x = x0 + ux * cell_m
+        let z = z0 + uz * cell_m
+        let ok = true
+        let i = 0u64
+        while i < out.len() {
+            let dx = out[i].x - x
+            let dz = out[i].z - z
+            if dx * dx + dz * dz < SCRUB_SPACING_M * SCRUB_SPACING_M { ok = false }
+            i += 1u64
+        }
+        if ok {
+            let iseed = hash_u(seed, a, 0x5C2B5EED1u64)
+            let kind = hash_u(iseed, 0x5A9Bu64, 1u64) % DRY_SHRUB_COUNT
+            let tint = dry_shrub_tint(kind, iseed)
+            let yaw = hash_unit(h, 0x33u64, 3u64) * TAU
+            let scale = 0.62 + 0.40 * hash_unit(h, 0x44u64, 4u64)
+            out.push(ShrubInstance { x: x, z: z, yaw: yaw, scale: scale, seed: iseed, kind: kind, tint: tint })
+        }
+        a += 1u64
+    }
+    out
+}
