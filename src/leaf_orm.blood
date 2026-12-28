@@ -1,0 +1,256 @@
+/// Leaf ORM atlas (v0.7.0): linear RGBA8 companion map for the leaf atlases
+/// (same dimensions/layout/tile grid as `leaf_atlas(kind)`):
+///   R = inner-leaf ambient occlusion  (clamp(1 - 0.42 * density, 0.55, 1.0))
+///   G = roughness multiplier          (clamp(0.88 + 0.08 * (1 - density), 0.84, 0.97))
+///   B = 0 (metalness — leaves are dielectric)
+///   A = transmission mask in [0.20, 0.80] for gpu3d v0.14
+///       `MeshOpts.leaf_transmission` (ORM-alpha view-dependent transmission)
+/// where `density` is the local cutout-opaque density in an 11x11 window over
+/// the 256 px atlas tile. Transparent texels carry the tile's mean ORM values
+/// (alpha on ORM is data, not a cutout), so minified mips never bleed zero.
+///
+/// Shipped/wired ORM atlases are the two 1024² near foliage atlases
+/// (`ATLAS_BROADLEAF`, `ATLAS_MAPLE`) = 2 × 4 MiB = 8,388,608 B (+8 MiB).
+/// `leaf_orm_atlas(kind)` still works for any leaf atlas kind on demand.
+namespace flora
+
+/// Linear RGBA8 leaf ORM atlas for leaf atlas `kind`.
+pub struct OrmAtlas {
+    pub kind: u64
+    pub w: u64
+    pub h: u64
+    pub rgba: Vec<u8>
+}
+
+/// Leaf atlas kinds that ship a 1024² ORM atlas (broadleaf, maple).
+pub const LEAF_ORM_KIND_COUNT: u64 = 2u64
+
+/// Leaf atlas kind for ORM slot `index` (0 → broadleaf, 1 → maple).
+pub fn leaf_orm_kind_at(index: u64) -> u64 {
+    if index == 1u64 { ATLAS_MAPLE } else { ATLAS_BROADLEAF }
+}
+
+/// Byte size of a leaf ORM atlas for `kind` (`w * h * 4`).
+pub fn leaf_orm_bytes(kind: u64) -> u64 {
+    let d = atlas_dims(kind)
+    d[0] * d[1] * 4u64
+}
+
+/// Total bytes of the two shipped 1024² leaf ORM atlases (`2 * 4 MiB =
+/// 8,388,608 B`). Already included in `texture_memory_total()`.
+pub fn leaf_orm_memory_total() -> u64 {
+    let t = 0u64
+    let i = 0u64
+    while i < LEAF_ORM_KIND_COUNT {
+        t += leaf_orm_bytes(leaf_orm_kind_at(i))
+        i += 1u64
+    }
+    t
+}
+
+/// True when `species` maps to one of the two shipped ORM atlases
+/// (broadleaf and maple; ORM for other species can still be generated on
+/// demand with `leaf_orm_atlas(textures_for(species).leaf_atlas)`).
+pub fn leaf_orm_species_supported(species: u64) -> bool {
+    let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
+    sp == SPECIES_BROADLEAF || sp == SPECIES_MAPLE
+}
+
+/// ORM atlas for `species`' leaf atlas (`textures_for(species).leaf_atlas`;
+/// unknown/bare → broadleaf, matching `leaf_atlas` clamping). Returns the
+/// 1024² atlas for broadleaf (0) / maple (4).
+pub fn leaf_orm_texture(species: u64) -> OrmAtlas {
+    let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
+    let spec = textures_for(sp)
+    leaf_orm_atlas(spec.leaf_atlas)
+}
+
+/// PNG-encodes the species ORM atlas (`leaf_orm_texture(species)`) via
+/// `png.encode` (8-bit RGBA linear data).
+pub fn leaf_orm_png_species(species: u64) -> Vec<u8> {
+    let o = leaf_orm_texture(species)
+    png.encode(png.Image { w: o.w, h: o.h, rgba: o.rgba.clone() })
+}
+
+/// PNG-encodes the leaf ORM atlas for atlas `kind` (mirror of
+/// `leaf_atlas_png(kind)`; 8-bit RGBA linear data).
+pub fn leaf_orm_png(kind: u64) -> Vec<u8> {
+    let o = leaf_orm_atlas(kind)
+    png.encode(png.Image { w: o.w, h: o.h, rgba: o.rgba.clone() })
+}
+
+/// RGBA bytes at pixel `(x, y)` of an OrmAtlas (out-of-range → zero).
+pub fn OrmAtlas.pixel(o: OrmAtlas, x: u64, y: u64) -> [u8; 4] {
+    if x >= o.w || y >= o.h { return [0u8, 0u8, 0u8, 0u8] }
+    let at = (y * o.w + x) * 4u64
+    [o.rgba[at], o.rgba[at + 1u64], o.rgba[at + 2u64], o.rgba[at + 3u64]]
+}
+
+/// Builds the leaf ORM atlas from `leaf_atlas(kind)` (256 px tiles):
+/// - local opaque density = fraction of cutout-opaque texels in an 11x11
+///   window (separable box sum, radius 5);
+/// - R AO = clamp(1 - 0.42 * density, 0.55, 1.0)  (inner/occluded leaf texels
+///   darker, silhouette edges brighter — measured 148-237 for broadleaf/maple);
+/// - G roughness = clamp(0.88 + 0.08 * (1 - density), 0.84, 0.97) (214-247);
+/// - B = 0;
+/// - A transmission = clamp(0.20 + 0.60 * (0.55 * luma_norm + 0.45 * (1 - density)),
+///   0.20, 0.80), luma_norm = texel luma normalised across the tile's opaque
+///   luma range (measured 51-192 ≈ 0.20-0.75);
+/// - transparent texels carry the tile's mean AO/roughness/transmission so
+///   mips never bleed zero (alpha on ORM is data, not a cutout).
+pub fn leaf_orm_atlas(kind: u64) -> OrmAtlas {
+    let a = leaf_atlas(kind)
+    let w = a.w
+    let h = a.h
+    let tx = a.tiles_x
+    let ty = a.tiles_y
+    let out = buf_new(w, h, 0u8)
+    let tile = 256u64
+    let area = 121u64
+    let r = 5i64
+    let ti = 0u64
+    while ti < tx * ty {
+        let ox = (ti % tx) * tile
+        let oy = (ti / tx) * tile
+        // Opaque mask 0/1.
+        let m = Vec.with_capacity<u8>(tile * tile)
+        let y0 = 0u64
+        while y0 < tile {
+            let x0 = 0u64
+            while x0 < tile {
+                let px = a.pixel(ox + x0, oy + y0)
+                if px[3] >= 128u8 { m.push(1u8) } else { m.push(0u8) }
+                x0 += 1u64
+            }
+            y0 += 1u64
+        }
+        // Horizontal box sums (radius 5, clamped window).
+        let hs = Vec.with_capacity<u16>(tile * tile)
+        let yy = 0u64
+        while yy < tile {
+            let row = yy * tile
+            let x1 = 0u64
+            while x1 < tile {
+                let xi = x1.to_i64()
+                let xa = if xi - r < 0i64 { 0i64 } else { xi - r }
+                let xb = if xi + r >= tile.to_i64() { tile.to_i64() - 1i64 } else { xi + r }
+                let mut_sum: u16 = 0u16
+                let xx = xa
+                while xx <= xb {
+                    if m[row + xx.to_u64()] == 1u8 { mut_sum += 1u16 }
+                    xx += 1i64
+                }
+                hs.push(mut_sum)
+                x1 += 1u64
+            }
+            yy += 1u64
+        }
+        // Tile luma stats over opaque texels.
+        let mut_lsum = 0.0
+        let mut_lmin = 1.0e9
+        let mut_lmax = -1.0e9
+        let mut_n = 0u64
+        let y2 = 0u64
+        while y2 < tile {
+            let x2 = 0u64
+            while x2 < tile {
+                if m[y2 * tile + x2] == 1u8 {
+                    let px = a.pixel(ox + x2, oy + y2)
+                    let luma = px[0].to_f64() * 0.299 + px[1].to_f64() * 0.587 + px[2].to_f64() * 0.114
+                    mut_lsum += luma
+                    if luma < mut_lmin { mut_lmin = luma }
+                    if luma > mut_lmax { mut_lmax = luma }
+                    mut_n += 1u64
+                }
+                x2 += 1u64
+            }
+            y2 += 1u64
+        }
+        let lrange = if mut_lmax > mut_lmin { mut_lmax - mut_lmin } else { 1.0 }
+        let mut_ao_sum = 0.0
+        let mut_rg_sum = 0.0
+        let mut_tr_sum = 0.0
+        // Second pass: write ORM texels.
+        let y3 = 0u64
+        while y3 < tile {
+            let x3 = 0u64
+            while x3 < tile {
+                let idx = y3 * tile + x3
+                let xi = x3.to_i64()
+                let ya = if y3.to_i64() - r < 0i64 { 0i64 } else { y3.to_i64() - r }
+                let yb = if y3.to_i64() + r >= tile.to_i64() { tile.to_i64() - 1i64 } else { y3.to_i64() + r }
+                let mut_cnt: u32 = 0u32
+                let yy3 = ya
+                while yy3 <= yb {
+                    mut_cnt += hs[yy3.to_u64() * tile + x3].to_u32()
+                    yy3 += 1i64
+                }
+                let dens = mut_cnt.to_f64() / area.to_f64()
+                let mut_ao = 1.0 - 0.42 * dens
+                if mut_ao < 0.55 { mut_ao = 0.55 }
+                let mut_rg = 0.88 + 0.08 * (1.0 - dens)
+                if mut_rg > 0.97 { mut_rg = 0.97 }
+                if mut_rg < 0.84 { mut_rg = 0.84 }
+                let px = a.pixel(ox + x3, oy + y3)
+                let luma = px[0].to_f64() * 0.299 + px[1].to_f64() * 0.587 + px[2].to_f64() * 0.114
+                let mut_ln = (luma - mut_lmin) / lrange
+                if mut_ln < 0.0 { mut_ln = 0.0 } else if mut_ln > 1.0 { mut_ln = 1.0 }
+                let mut_tv = 0.55 * mut_ln + 0.45 * (1.0 - dens)
+                if mut_tv < 0.0 { mut_tv = 0.0 } else if mut_tv > 1.0 { mut_tv = 1.0 }
+                let mut_tr = 0.20 + 0.60 * mut_tv
+                if mut_tr < 0.20 { mut_tr = 0.20 } else if mut_tr > 0.80 { mut_tr = 0.80 }
+                let at = ((oy + y3) * w + (ox + x3)) * 4u64
+                if m[idx] == 1u8 {
+                    out[at] = u8_clamp(mut_ao * 255.0)
+                    out[at + 1u64] = u8_clamp(mut_rg * 255.0)
+                    out[at + 2u64] = 0u8
+                    out[at + 3u64] = u8_clamp(mut_tr * 255.0)
+                    mut_ao_sum += mut_ao
+                    mut_rg_sum += mut_rg
+                    mut_tr_sum += mut_tr
+                } else {
+                    // Mean values are written after the pass (flag via alpha 0).
+                    out[at] = 0u8
+                    out[at + 1u64] = 0u8
+                    out[at + 2u64] = 0u8
+                    out[at + 3u64] = 0u8
+                }
+                x3 += 1u64
+            }
+            y3 += 1u64
+        }
+        let _ = mut_lsum
+        let _ = lrange
+        let cnt = if mut_n > 0u64 { mut_n.to_f64() } else { 1.0 }
+        let ma = u8_clamp(mut_ao_sum / cnt * 255.0)
+        let mg = u8_clamp(mut_rg_sum / cnt * 255.0)
+        let mt = u8_clamp(mut_tr_sum / cnt * 255.0)
+        let y4 = 0u64
+        while y4 < tile {
+            let x4 = 0u64
+            while x4 < tile {
+                let at2 = ((oy + y4) * w + (ox + x4)) * 4u64
+                if m[y4 * tile + x4] == 0u8 {
+                    out[at2] = ma
+                    out[at2 + 1u64] = mg
+                    out[at2 + 2u64] = 0u8
+                    out[at2 + 3u64] = mt
+                }
+                x4 += 1u64
+            }
+            y4 += 1u64
+        }
+        ti += 1u64
+    }
+    OrmAtlas { kind: a.kind, w: w, h: h, rgba: out }
+}
+
+/// v0.7.0 gpu3d v0.14 recipe helper: leaf ORM texel is linear RGBA8; upload
+/// with `ctx.texture_mip(o.rgba, o.w, o.h, false, false)` (linear, clamp,
+/// mips) and bind `MeshOpts.orm_texture = .Some(tex)` with
+/// `MeshOpts.leaf_transmission = true` to get the ORM-alpha view-dependent
+/// transmission term (R AO multiplies ambient+hemi, G roughness, A mask).
+pub fn leaf_orm_valid(kind: u64) -> bool {
+    let d = atlas_dims(kind)
+    d[0] >= 512u64 && d[1] >= 512u64 && d[0] == d[1]
+}

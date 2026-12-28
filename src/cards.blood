@@ -396,10 +396,16 @@ priv struct CardCtx {
     /// v0.6 raised crown base: leaf volumes whose requested centre is below
     /// this absolute y are skipped (wood remains), exposing scaffolds.
     pub skip_below_y: f64
+    /// v0.7 lacy near crown: multiplier on the card triangle target
+    /// (`1.0` = v0.6 recipe; `1.5` = lacy ×1.5 cards, broadleaf/maple near).
+    pub count_k: f64
+    /// v0.7 lacy near crown: anchor-hugging leaf clusters on scaffold limbs
+    /// and a mid/inner-biased fill layer mix, opening sky gaps in the crown.
+    pub lacy: bool
 }
 
 priv fn card_ctx_new(atlas: u64, crown_c: geom.Vec3, move track: AnchorTrack, size_k: f64) -> CardCtx {
-    CardCtx { bands: card_bands_new(), track: track, atlas: atlas, crown_c: crown_c, size_k: size_k, floor_y: 0.0, skip_below_y: 0.0 }
+    CardCtx { bands: card_bands_new(), track: track, atlas: atlas, crown_c: crown_c, size_k: size_k, floor_y: 0.0, skip_below_y: 0.0, count_k: 1.0, lacy: false }
 }
 
 /// Random card axis: biased upward with up to `tilt_max` radians of tilt.

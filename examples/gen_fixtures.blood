@@ -1,18 +1,19 @@
-/// Fixture generator for `flora` v0.5.1. Run from the repo root:
+/// Fixture generator for `flora` v0.7.0. Run from the repo root:
 ///
 ///   blood run --release flora.main
+///   blood run --release flora.main -- --tiles-dir <dir>
 ///
 /// Writes every value from the library itself (no hand-invented numbers):
 /// PNG fixtures for all 9 leaf/ground atlases + the standalone 256² rock
-/// surface (`atlas_rock_surface.png`) + 6 bark albedo + 6 bark normal maps,
-/// `flora_textures.tsv` (dimensions, bytes, PNG sha256, alpha coverage,
-/// halo/border probes, band luminance), `flora_bark.tsv` (albedo + normal
-/// luminance / normal / seam stats), `flora_v4_measured.json` (frozen v0.4
-/// geometry via `build_tree_v4`) and `flora_v5_measured.json` (v5 growth-model
-/// geometry, species stats, coverage + coherence probes (notch, compactness,
-/// aspect, trunk visibility), atlas colour stats, tuft sample, instanced
-/// 120-tree batches, materials, anchors, instance-record sample, ground-cover
-/// sample).
+/// surface (`atlas_rock_surface.png`) + dense grass-blade atlas + 512²
+/// single-blade atlas (`atlas_blade_geo.png`) + 2×1024² leaf ORM atlases
+/// (`leaf_orm_broadleaf.png`, `leaf_orm_maple.png`) + 6 bark albedo + 6 bark
+/// normal maps, `flora_textures.tsv`, `flora_bark.tsv`,
+/// `flora_v7_textures.tsv`, and `flora_v4_measured.json` /
+/// `flora_v5_measured.json` / `flora_v6_measured.json` (frozen) /
+/// `flora_v7_measured.json` (lacy crowns, ORM, blade clumps/scatter, species
+/// mix, flutter, batch120, anchors). `--tiles-dir` writes the 26-PNG bake
+/// matrix + manifest.tsv + NOTES.md instead.
 namespace flora
 
 priv fn say(s: str) needs { std.sys.Stdio } {
@@ -656,10 +657,10 @@ priv fn gen_measured_v5() -> str {
 // ---------------------------------------------------------------- measured v6 JSON
 
 priv fn json_case_v6(sp: u64, seed: u64) -> str {
-    let tp = build_tree(sp, seed, LOD_NEAR)
-    let mp = build_tree(sp, seed, LOD_MID)
-    let fp = build_tree(sp, seed, LOD_FAR)
-    let st = tree_structure(sp, seed, LOD_NEAR)
+    let tp = build_tree_v6(sp, seed, LOD_NEAR)
+    let mp = build_tree_v6(sp, seed, LOD_MID)
+    let fp = build_tree_v6(sp, seed, LOD_FAR)
+    let st = tree_structure_v6(sp, seed, LOD_NEAR)
     "  {\n   \"species\": ${sp}, \"seed\": ${seed},\n   \"near_tris\": ${tree_parts_tris(tp)}, \"near_verts\": ${tree_parts_verts(tp)},\n   \"near_bark\": ${tree_parts_bark_tris(tp)}, \"near_cards\": ${tree_parts_card_tris(tp)},\n   \"near_bands\": [${card_mesh_band_tris(tp.cards, 0u64)}, ${card_mesh_band_tris(tp.cards, 1u64)}, ${card_mesh_band_tris(tp.cards, 2u64)}, ${card_mesh_band_tris(tp.cards, 3u64)}],\n   \"mid_tris\": ${tree_parts_tris(mp)}, \"mid_verts\": ${tree_parts_verts(mp)},\n   \"mid_bark\": ${tree_parts_bark_tris(mp)}, \"mid_cards\": ${tree_parts_card_tris(mp)},\n   \"far_tris\": ${tree_parts_tris(fp)}, \"far_verts\": ${tree_parts_verts(fp)},\n   \"far_bark\": ${tree_parts_bark_tris(fp)}, \"far_cards\": ${tree_parts_card_tris(fp)},\n   \"limbs\": ${st.limbs}, \"secondaries\": ${st.secondaries}, \"twigs\": ${st.twigs}, \"boughs\": ${st.boughs}, \"stems\": ${st.stems},\n   \"clusters\": ${st.clusters}, \"cards\": ${st.cards},\n   \"near_bounds\": ${json_bounds(tree_parts_bounds(tp))},\n   \"mid_bounds\": ${json_bounds(tree_parts_bounds(mp))},\n   \"far_bounds\": ${json_bounds(tree_parts_bounds(fp))}\n  }"
 }
 
@@ -690,9 +691,9 @@ priv fn gen_measured_v6() -> str {
         let k = 0u64
         while k < 24u64 {
             let seed = 1000u64 + k * 37u64 + sp * 11u64
-            let nt = tree_parts_tris(build_tree(sp, seed, LOD_NEAR))
-            let mt = tree_parts_tris(build_tree(sp, seed, LOD_MID))
-            let ft = tree_parts_tris(build_tree(sp, seed, LOD_FAR))
+            let nt = tree_parts_tris(build_tree_v6(sp, seed, LOD_NEAR))
+            let mt = tree_parts_tris(build_tree_v6(sp, seed, LOD_MID))
+            let ft = tree_parts_tris(build_tree_v6(sp, seed, LOD_FAR))
             if nt < nmn { nmn = nt }
             if nt > nmx { nmx = nt }
             nsm += nt
@@ -712,9 +713,9 @@ priv fn gen_measured_v6() -> str {
     let spc = 0u64
     while spc < 6u64 {
         let seed = 101u64 + spc * 57u64
-        let c = crown_coverage(spc, seed, LOD_NEAR)
-        let cm = crown_coverage(spc, seed, LOD_MID)
-        let cf = crown_coverage(spc, seed, LOD_FAR)
+        let c = crown_coverage_v6(spc, seed, LOD_NEAR)
+        let cm = crown_coverage_v6(spc, seed, LOD_MID)
+        let cf = crown_coverage_v6(spc, seed, LOD_FAR)
         out.push_str("  {\"species\": ${spc}, \"seed\": ${seed}, \"near_front\": ${fmt_dec(c.front, 5)}, \"near_side\": ${fmt_dec(c.side, 5)}, \"near_diag\": ${fmt_dec(c.diag, 5)}, \"near_min\": ${fmt_dec(c.min_view, 5)}, \"near_mean\": ${fmt_dec(c.mean_view, 5)}, \"near_bbox\": ${fmt_dec(c.bbox_front, 5)}, \"near_low\": ${fmt_dec(c.low_fill, 5)}, \"mid_min\": ${fmt_dec(cm.min_view, 5)}, \"mid_mean\": ${fmt_dec(cm.mean_view, 5)}, \"mid_low\": ${fmt_dec(cm.low_fill, 5)}, \"far_min\": ${fmt_dec(cf.min_view, 5)}, \"far_mean\": ${fmt_dec(cf.mean_view, 5)}, \"notch_mean\": ${fmt_dec(c.notch_mean, 5)}, \"notch_max\": ${fmt_dec(c.notch_max, 5)}, \"compactness\": ${fmt_dec(c.compactness, 5)}, \"aspect\": ${fmt_dec(c.aspect, 5)}, \"trunk_front\": ${fmt_dec(c.trunk_visible_front, 5)}, \"trunk_side\": ${fmt_dec(c.trunk_visible_side, 5)}, \"mid_trunk_front\": ${fmt_dec(cm.trunk_visible_front, 5)}}")
         if spc + 1u64 < 6u64 { out.push_str(",\n") } else { out.push_str("\n") }
         spc += 1u64
@@ -724,7 +725,7 @@ priv fn gen_measured_v6() -> str {
     let spb = 0u64
     while spb < 6u64 {
         let seed = 101u64 + spb * 57u64
-        let b = branch_visibility(spb, seed)
+        let b = branch_visibility_v6(spb, seed)
         out.push_str("  {\"species\": ${spb}, \"seed\": ${seed}, \"near_low_fill\": ${fmt_dec(b.near_low_fill, 5)}, \"mid_low_fill\": ${fmt_dec(b.mid_low_fill, 5)}, \"near_low_gap\": ${fmt_dec(b.near_low_gap, 5)}, \"mid_low_gap\": ${fmt_dec(b.mid_low_gap, 5)}, \"near_limb_end_r\": ${fmt_dec(b.near_limb_end_r, 6)}, \"mid_limb_end_r\": ${fmt_dec(b.mid_limb_end_r, 6)}, \"near_secondaries\": ${b.near_secondaries}, \"mid_secondaries\": ${b.mid_secondaries}, \"near_bark_tris\": ${b.near_bark_tris}, \"mid_bark_tris\": ${b.mid_bark_tris}, \"near_low_card_frac\": ${fmt_dec(b.near_low_card_frac, 5)}, \"mid_low_card_frac\": ${fmt_dec(b.mid_low_card_frac, 5)}, \"near_window_card_frac\": ${fmt_dec(b.near_window_card_frac, 5)}, \"mid_window_card_frac\": ${fmt_dec(b.mid_window_card_frac, 5)}}")
         if spb + 1u64 < 6u64 { out.push_str(",\n") } else { out.push_str("\n") }
         spb += 1u64
@@ -735,7 +736,7 @@ priv fn gen_measured_v6() -> str {
     while spw < SPECIES_COUNT {
         let w = flora_wind(spw)
         let ws = flora_wind_seed(spw, 101u64 + spw * 57u64)
-        let tp = build_tree(spw, canonical_seed(spw), LOD_NEAR)
+        let tp = build_tree_v6(spw, canonical_seed(spw), LOD_NEAR)
         let bb = tree_parts_bounds(tp)
         let cb = card_mesh_bounds(tp.cards)
         let vok: u64 = if wind_spec_valid(w) { 1u64 } else { 0u64 }
@@ -867,9 +868,9 @@ priv fn gen_measured_v6() -> str {
     let i2 = 0u64
     while i2 < tree_instances_count(ti) {
         let pl = ti.placements[i2]
-        let t2 = tree_parts_tris(build_tree(pl.species, pl.seed, pl.lod))
+        let t2 = tree_parts_tris(build_tree_v6(pl.species, pl.seed, pl.lod))
         if pl.lod == LOD_FAR { ftr += t2 } else if pl.lod == LOD_MID { mtr += t2 } else { ntr += t2 }
-        vt += tree_parts_verts(build_tree(pl.species, pl.seed, pl.lod))
+        vt += tree_parts_verts(build_tree_v6(pl.species, pl.seed, pl.lod))
         i2 += 1u64
     }
     out.push_str(" \"batch120\": {\"count\": ${tree_instances_count(ti)}, \"near_tris\": ${ntr}, \"mid_tris\": ${mtr}, \"far_tris\": ${ftr}, \"tris\": ${ntr + mtr + ftr}, \"verts\": ${vt}, \"groups\": ${instanced_mesh_groups(ti)}, \"card_draws\": ${card_draw_count(ti)}, \"trunk_draws\": ${trunk_draw_count(ti)}, \"bare_draws\": ${bare_skeleton_draw_count(ti)}, \"draws\": ${instanced_draw_count(ti)}},\n")
@@ -883,7 +884,7 @@ priv fn gen_measured_v6() -> str {
     let i3 = 0u64
     while i3 < 120u64 {
         let pl = tn.placements[i3]
-        ntr2 += tree_parts_tris(build_tree(pl.species, pl.seed, LOD_NEAR))
+        ntr2 += tree_parts_tris(build_tree_v6(pl.species, pl.seed, LOD_NEAR))
         i3 += 1u64
     }
     out.push_str(" \"batch_near120\": {\"count\": ${tree_instances_count(tn)}, \"tris\": ${ntr2}, \"draws\": ${instanced_draw_count(tn)}},\n")
@@ -898,7 +899,7 @@ priv fn gen_measured_v6() -> str {
         let kk = 0u64
         while kk < 24u64 {
             let seed = 2000u64 + kk * 61u64 + spa * 17u64
-            let a = tree_anchor_stats(spa, seed)
+            let a = tree_anchor_stats_v6(spa, seed)
             let p = tree_params(spa, seed)
             if a.clusters < cmin { cmin = a.clusters }
             if a.clusters > cmax { cmax = a.clusters }
@@ -927,6 +928,316 @@ priv fn gen_measured_v6() -> str {
     out.to_str() ?? "{}"
 }
 
+// ---------------------------------------------------------------- v0.7 fixtures
+
+priv fn orm_name(kind: u64) -> str {
+    if kind == ATLAS_MAPLE { "maple" } else { "broadleaf" }
+}
+
+/// One ORM atlas stats object + PNG sha (does not write the file).
+priv fn orm_stats_json(kind: u64) -> str {
+    let o = leaf_orm_atlas(kind)
+    let png_bytes = leaf_orm_png(kind)
+    let rmin = 255u64
+    let rmax = 0u64
+    let gmin = 255u64
+    let gmax = 0u64
+    let bmax = 0u64
+    let amin = 255u64
+    let amax = 0u64
+    let rsum = 0u64
+    let gsum = 0u64
+    let asum = 0u64
+    let n = o.w * o.h
+    let i = 0u64
+    while i < n {
+        let at = i * 4u64
+        let r = o.rgba[at].to_u64()
+        let g = o.rgba[at + 1u64].to_u64()
+        let b = o.rgba[at + 2u64].to_u64()
+        let a = o.rgba[at + 3u64].to_u64()
+        if r < rmin { rmin = r }
+        if r > rmax { rmax = r }
+        if g < gmin { gmin = g }
+        if g > gmax { gmax = g }
+        if b > bmax { bmax = b }
+        if a < amin { amin = a }
+        if a > amax { amax = a }
+        rsum += r
+        gsum += g
+        asum += a
+        i += 1u64
+    }
+    "{\"kind\": ${kind}, \"name\": \"${orm_name(kind)}\", \"w\": ${o.w}, \"h\": ${o.h}, \"bytes\": ${o.rgba.len()}, \"png_bytes\": ${png_bytes.len()}, \"png_sha256\": \"${sha_hex(png_bytes.clone())}\", \"mean_r\": ${rsum / n}, \"mean_g\": ${gsum / n}, \"mean_b\": 0, \"mean_a\": ${asum / n}, \"r_min\": ${rmin}, \"r_max\": ${rmax}, \"g_min\": ${gmin}, \"g_max\": ${gmax}, \"b_max\": ${bmax}, \"a_min\": ${amin}, \"a_max\": ${amax}}"
+}
+
+priv fn blade_atlas_stats_json() -> str {
+    let ba = blade_geo_atlas()
+    let png_bytes = blade_geo_png()
+    let opq_min = 1000u64
+    let opq_max = 0u64
+    let partial = 0u64
+    let black = 0u64
+    let corner_max = 0u64
+    let t = 0u64
+    while t < 4u64 {
+        let ox = (t % 2u64) * 256u64
+        let oy = (t / 2u64) * 256u64
+        let on = 0u64
+        let y = 0u64
+        while y < 256u64 {
+            let x = 0u64
+            while x < 256u64 {
+                let px = ba.pixel(ox + x, oy + y)
+                if px[3] == 255u8 {
+                    on += 1u64
+                } else {
+                    if px[3] > 0u8 { partial += 1u64 }
+                    if px[0].to_u64() + px[1].to_u64() + px[2].to_u64() < 12u64 { black += 1u64 }
+                }
+                if (x < 8u64 || x >= 248u64) && (y < 8u64 || y >= 248u64) {
+                    if px[3].to_u64() > corner_max { corner_max = px[3].to_u64() }
+                }
+                x += 1u64
+            }
+            y += 1u64
+        }
+        let pct = on * 100u64 / 65536u64
+        if pct < opq_min { opq_min = pct }
+        if pct > opq_max { opq_max = pct }
+        t += 1u64
+    }
+    "{\"kind\": ${ba.kind}, \"w\": ${ba.w}, \"h\": ${ba.h}, \"tiles\": ${ba.tile_count()}, \"bytes\": ${ba.rgba.len()}, \"png_bytes\": ${png_bytes.len()}, \"png_sha256\": \"${sha_hex(png_bytes)}\", \"opaque_pct_min\": ${opq_min}, \"opaque_pct_max\": ${opq_max}, \"partial_alpha\": ${partial}, \"black_transparent\": ${black}, \"corner_alpha_max\": ${corner_max}}"
+}
+
+priv fn gen_v7_textures_tsv() -> str {
+    let tsv = std.bytes.Bytes.new()
+    tsv.push_str("name\tkind\tw\th\tbytes\tpng_bytes\tsha256\tnote\n")
+    let k0 = ATLAS_BROADLEAF
+    let k1 = ATLAS_MAPLE
+    let o0 = leaf_orm_atlas(k0)
+    let p0 = leaf_orm_png(k0)
+    let o1 = leaf_orm_atlas(k1)
+    let p1 = leaf_orm_png(k1)
+    let ba = blade_geo_atlas()
+    let pb = blade_geo_png()
+    tsv.push_str("leaf_orm_broadleaf.png\t${k0}\t${o0.w}\t${o0.h}\t${o0.rgba.len()}\t${p0.len()}\t${sha_hex(p0)}\tR inner-leaf AO, G roughness, B 0, A transmission mask\n")
+    tsv.push_str("leaf_orm_maple.png\t${k1}\t${o1.w}\t${o1.h}\t${o1.rgba.len()}\t${p1.len()}\t${sha_hex(p1)}\tR inner-leaf AO, G roughness, B 0, A transmission mask\n")
+    tsv.push_str("atlas_blade_geo.png\t${ba.kind}\t${ba.w}\t${ba.h}\t${ba.rgba.len()}\t${pb.len()}\t${sha_hex(pb)}\t512² 2x2 single-blade atlas, binary alpha, RGB-dilated\n")
+    tsv.to_str() ?? ""
+}
+
+priv fn json_mix_case(label: str, cls: u64, veg: f64, tph: f64, seed: u64) -> str {
+    let m = species_mix_for(cls, veg, tph, seed)
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"class\": ${cls}, \"label\": \"${label}\", \"veg_fraction\": ${fmt_dec(veg, 3)}, \"trees_per_ha\": ${fmt_dec(tph, 2)}, \"seed\": ${seed}, \"weights\": [")
+    let i = 0u64
+    while i < m.len() {
+        if i > 0u64 { b.push_str(", ") }
+        b.push_str("{\"species\": ${m[i].species}, \"weight\": ${fmt_dec(m[i].weight, 6)}}")
+        i += 1u64
+    }
+    b.push_str("]}")
+    b.to_str() ?? "{}"
+}
+
+priv fn gen_measured_v7() -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\n \"provenance\": \"captured from the flora v0.7.0 lacy-crown / leaf-ORM / blade-clump / species-mix / flutter implementation (Blood 0.0.19) by examples/gen_fixtures.blood; see tests/fixtures/NOTES.md\",\n")
+    // Lacy near crowns: fixture seed per species + reference seeds.
+    out.push_str(" \"lacy\": [\n")
+    let sp = 0u64
+    while sp < 6u64 {
+        let seed = 101u64 + sp * 57u64
+        let g = crown_gap_probe(sp, seed, LOD_NEAR)
+        let g6 = crown_gap_probe_v6(sp, seed, LOD_NEAR)
+        let tp = build_tree(sp, seed, LOD_NEAR)
+        let tp6 = build_tree_v6(sp, seed, LOD_NEAR)
+        out.push_str("  {\"species\": ${sp}, \"seed\": ${seed}, \"applies\": ${if lacy_crown_applies(sp, LOD_NEAR) { 1u64 } else { 0u64 }}, \"near_tris\": ${tree_parts_tris(tp)}, \"near_tris_v6\": ${tree_parts_tris(tp6)}, \"near_cards\": ${tree_parts_card_tris(tp)}, \"cov_mean\": ${fmt_dec(g.coverage_mean, 5)}, \"cov_min\": ${fmt_dec(cov_min_of(sp, seed), 5)}, \"env_gap\": ${fmt_dec(1.0 - g.coverage_mean, 5)}, \"span_gap\": ${fmt_dec(g.gap_mean, 5)}, \"env_gap_v6\": ${fmt_dec(1.0 - g6.coverage_mean, 5)}}")
+        if sp + 1u64 < 6u64 { out.push_str(",\n") } else { out.push_str("\n") }
+        sp += 1u64
+    }
+    out.push_str(" ],\n")
+    let refs: [u64; 3] = [137u64, 101u64, 255u64]
+    out.push_str(" \"lacy_ref\": [\n")
+    let rsps: [u64; 2] = [SPECIES_BROADLEAF, SPECIES_MAPLE]
+    let ri = 0u64
+    while ri < 2u64 {
+        let spx = rsps[ri]
+        let j = 0u64
+        while j < 3u64 {
+            let g = crown_gap_probe(spx, refs[j], LOD_NEAR)
+            let g6 = crown_gap_probe_v6(spx, refs[j], LOD_NEAR)
+            let tp = build_tree(spx, refs[j], LOD_NEAR)
+            out.push_str("  {\"species\": ${spx}, \"seed\": ${refs[j]}, \"cov_mean\": ${fmt_dec(g.coverage_mean, 5)}, \"env_gap\": ${fmt_dec(1.0 - g.coverage_mean, 5)}, \"span_gap\": ${fmt_dec(g.gap_mean, 5)}, \"near_tris\": ${tree_parts_tris(tp)}, \"cov_mean_v6\": ${fmt_dec(g6.coverage_mean, 5)}, \"env_gap_v6\": ${fmt_dec(1.0 - g6.coverage_mean, 5)}}")
+            if !(ri == 1u64 && j == 2u64) { out.push_str(",\n") } else { out.push_str("\n") }
+            j += 1u64
+        }
+        ri += 1u64
+    }
+    out.push_str(" ],\n")
+    // ORM atlases.
+    out.push_str(" \"orm\": [\n")
+    out.push_str("  ${orm_stats_json(ATLAS_BROADLEAF)},\n")
+    out.push_str("  ${orm_stats_json(ATLAS_MAPLE)}\n")
+    out.push_str(" ],\n")
+    out.push_str(" \"blade_atlas\": ${blade_atlas_stats_json()},\n")
+    // Blade clumps.
+    out.push_str(" \"blade_clumps\": [\n")
+    let cs = 0u64
+    while cs < 6u64 {
+        let g = blade_clump_mesh(cs)
+        let b = mesh_bounds(g.mesh)
+        let nv = g.mesh.normals.len() / 3u64
+        let nsum = 0.0
+        let ni = 0u64
+        while ni < nv {
+            nsum += g.mesh.normals[ni * 3u64 + 1u64].to_f64()
+            ni += 1u64
+        }
+        out.push_str("  {\"seed\": ${cs}, \"cards\": ${g.cards}, \"tris\": ${mesh_tris(g.mesh)}, \"verts\": ${mesh_verts(g.mesh)}, \"height\": ${fmt_dec(g.height, 4)}, \"min_y\": ${fmt_dec(b.min_y, 5)}, \"max_y\": ${fmt_dec(b.max_y, 5)}, \"width\": ${fmt_dec(b.max_x - b.min_x, 4)}, \"depth\": ${fmt_dec(b.max_z - b.min_z, 4)}, \"mean_ny\": ${fmt_dec(nsum / nv.to_f64(), 4)}}")
+        if cs + 1u64 < 6u64 { out.push_str(",\n") } else { out.push_str("\n") }
+        cs += 1u64
+    }
+    out.push_str(" ],\n")
+    let cc = ground_cover_batch_blades(77u64, -10.0, -10.0, 20.0, 20.0, 0.6, 0.0, 0.0, 0.0, 0.75, 1.35)
+    let cc2 = ground_cover_batch_blades(77u64, -50.0, -50.0, 100.0, 100.0, 1.0, 0.0, 0.0, 0.0, 0.75, 1.35)
+    // Height-grid seated sample: 5x5 grid over 10x10 m, ramp heights.
+    let heights = Vec.with_capacity<f32>(25u64)
+    let hz = 0u64
+    while hz < 5u64 {
+        let hx = 0u64
+        while hx < 5u64 {
+            heights.push((hx.to_f64() * 0.2 + hz.to_f64() * 0.3).to_f32())
+            hx += 1u64
+        }
+        hz += 1u64
+    }
+    let gg = ground_cover_batch_blades_grid(77u64, 0.0, 0.0, 10.0, 10.0, 0.9, heights, 5u64, 5u64, 0.8, 1.2)
+    let gmin = 1.0e9
+    let gmax = -1.0e9
+    let gi = 0u64
+    while gi < gg.count {
+        let y = gg.records[gi * 20u64 + 13u64].to_f64()
+        if y < gmin { gmin = y }
+        if y > gmax { gmax = y }
+        gi += 1u64
+    }
+    out.push_str(" \"blade_scatter\": {\"seed\": 77, \"area20_d0_6_count\": ${cc.count}, \"area20_d0_6_bytes\": ${cc.records.len() * 4u64}, \"area20_d0_6_tris\": ${cc.count * cc.tris_per_clump}, \"area100_d1_count\": ${cc2.count}, \"area100_d1_bytes\": ${cc2.records.len() * 4u64}, \"area100_d1_tris\": ${cc2.count * cc2.tris_per_clump}, \"max_clumps\": ${cc2.max_clumps}, \"tris_per_clump\": ${cc2.tris_per_clump}, \"grid_count\": ${gg.count}, \"grid_min_y\": ${fmt_dec(gmin, 4)}, \"grid_max_y\": ${fmt_dec(gmax, 4)}},\n")
+    let bw = blade_wind()
+    out.push_str(" \"blade_wind\": {\"amp\": ${fmt_dec(bw.amp.to_f64(), 4)}, \"freq\": ${fmt_dec(bw.freq.to_f64(), 4)}, \"height\": ${fmt_dec(bw.height.to_f64(), 4)}, \"flutter_amp\": ${fmt_dec(bw.flutter_amp.to_f64(), 4)}, \"flutter_freq\": ${fmt_dec(bw.flutter_freq.to_f64(), 4)}},\n")
+    // Species mix cases + trees_for_cell + clump density.
+    out.push_str(" \"species_mix\": [\n")
+    let mc0 = json_mix_case("tree", VEG_CLASS_TREE, 0.7, 12.0, 42u64)
+    let mc1 = json_mix_case("tree_sparse", VEG_CLASS_TREE, 0.2, 3.0, 7u64)
+    let mc2 = json_mix_case("tree_low_density", VEG_CLASS_TREE, 0.6, 0.5, 2u64)
+    let mc3 = json_mix_case("scrub", VEG_CLASS_SCRUB, 0.5, 2.0, 42u64)
+    let mc4 = json_mix_case("grass", VEG_CLASS_GRASS, 0.9, 5.0, 1u64)
+    let mc5 = json_mix_case("built", VEG_CLASS_BUILT, 0.4, 8.0, 3u64)
+    let mc6 = json_mix_case("none", VEG_CLASS_NONE, 0.0, 0.0, 0u64)
+    let mc7 = json_mix_case("water", VEG_CLASS_WATER, 0.8, 10.0, 5u64)
+    out.push_str("  ${mc0},\n")
+    out.push_str("  ${mc1},\n")
+    out.push_str("  ${mc2},\n")
+    out.push_str("  ${mc3},\n")
+    out.push_str("  ${mc4},\n")
+    out.push_str("  ${mc5},\n")
+    out.push_str("  ${mc6},\n")
+    out.push_str("  ${mc7}\n")
+    out.push_str(" ],\n")
+    out.push_str(" \"trees_for_cell\": [{\"tph\": 12.0, \"area\": 1000.0, \"cap\": 10, \"n\": ${trees_for_cell(12.0, 1000.0, 10u64)}}, {\"tph\": 100.0, \"area\": 5000.0, \"cap\": 50, \"n\": ${trees_for_cell(100.0, 5000.0, 50u64)}}, {\"tph\": 0.0, \"area\": 1000.0, \"cap\": 10, \"n\": ${trees_for_cell(0.0, 1000.0, 10u64)}}, {\"tph\": 10.0, \"area\": 10000.0, \"cap\": 0, \"n\": ${trees_for_cell(10.0, 10000.0, 0u64)}}],\n")
+    out.push_str(" \"clump_density\": {\"grass_0_9\": ${fmt_dec(clump_density_for(VEG_CLASS_GRASS, 0.9), 4)}, \"scrub_0_5\": ${fmt_dec(clump_density_for(VEG_CLASS_SCRUB, 0.5), 4)}, \"tree_0_7\": ${fmt_dec(clump_density_for(VEG_CLASS_TREE, 0.7), 4)}, \"built_0_4\": ${fmt_dec(clump_density_for(VEG_CLASS_BUILT, 0.4), 4)}},\n")
+    // Flutter per species.
+    out.push_str(" \"flutter\": [\n")
+    let spf = 0u64
+    while spf < SPECIES_COUNT {
+        let fl = flora_wind_flutter(spf)
+        out.push_str("  {\"species\": ${spf}, \"amp\": ${fmt_dec(fl.amp.to_f64(), 4)}, \"freq\": ${fmt_dec(fl.freq.to_f64(), 4)}}")
+        if spf + 1u64 < SPECIES_COUNT { out.push_str(",\n") } else { out.push_str("\n") }
+        spf += 1u64
+    }
+    out.push_str(" ],\n")
+    out.push_str(" \"texture_memory_total\": ${texture_memory_total()},\n")
+    // v0.7 120-tree batches (lacy near broadleaf/maple).
+    let ti = tree_instances_new()
+    let k = 0u64
+    while k < 10u64 {
+        tree_instances_add(mut ti, k % 7u64, 5000u64 + k * 131u64, LOD_NEAR, k.to_f64() * 7.0 - 35.0, 0.0, 1.0)
+        k += 1u64
+    }
+    let k2 = 0u64
+    while k2 < 30u64 {
+        tree_instances_add(mut ti, k2 % 7u64, 9000u64 + k2 * 53u64, LOD_MID, k2.to_f64() * 5.0 - 75.0, -30.0, 1.0)
+        k2 += 1u64
+    }
+    let k3 = 0u64
+    while k3 < 80u64 {
+        tree_instances_add(mut ti, k3 % 7u64, 20000u64 + k3 * 71u64, LOD_FAR, k3.to_f64() * 6.0 - 240.0, -90.0, 1.0)
+        k3 += 1u64
+    }
+    let ntr = 0u64
+    let mtr = 0u64
+    let ftr = 0u64
+    let vt = 0u64
+    let i2 = 0u64
+    while i2 < tree_instances_count(ti) {
+        let pl = ti.placements[i2]
+        let t2 = tree_parts_tris(build_tree(pl.species, pl.seed, pl.lod))
+        if pl.lod == LOD_FAR { ftr += t2 } else if pl.lod == LOD_MID { mtr += t2 } else { ntr += t2 }
+        vt += tree_parts_verts(build_tree(pl.species, pl.seed, pl.lod))
+        i2 += 1u64
+    }
+    out.push_str(" \"batch120\": {\"count\": ${tree_instances_count(ti)}, \"near_tris\": ${ntr}, \"mid_tris\": ${mtr}, \"far_tris\": ${ftr}, \"tris\": ${ntr + mtr + ftr}, \"verts\": ${vt}, \"groups\": ${instanced_mesh_groups(ti)}, \"draws\": ${instanced_draw_count(ti)}},\n")
+    let tn = tree_instances_new()
+    let k4 = 0u64
+    while k4 < 120u64 {
+        tree_instances_add(mut tn, k4 % 7u64, 30000u64 + k4 * 97u64, LOD_NEAR, (k4 % 20u64).to_f64() * 6.0 - 60.0, (k4 / 20u64).to_f64() * 12.0, 1.0)
+        k4 += 1u64
+    }
+    let ntr2 = 0u64
+    let i3 = 0u64
+    while i3 < 120u64 {
+        let pl = tn.placements[i3]
+        ntr2 += tree_parts_tris(build_tree(pl.species, pl.seed, LOD_NEAR))
+        i3 += 1u64
+    }
+    out.push_str(" \"batch_near120\": {\"count\": ${tree_instances_count(tn)}, \"tris\": ${ntr2}, \"draws\": ${instanced_draw_count(tn)}},\n")
+    // v0.7 anchors (lacy near) over 24 seeds per species.
+    out.push_str(" \"anchors\": [\n")
+    let spa = 0u64
+    while spa < SPECIES_COUNT {
+        let cmin = 1000000u64
+        let cmax = 0u64
+        let bmin = 1000000u64
+        let fmax = 0.0
+        let stray = 0u64
+        let kk = 0u64
+        while kk < 24u64 {
+            let seed = 2000u64 + kk * 61u64 + spa * 17u64
+            let a = tree_anchor_stats(spa, seed)
+            let p = tree_params(spa, seed)
+            if a.clusters < cmin { cmin = a.clusters }
+            if a.clusters > cmax { cmax = a.clusters }
+            if a.branch_points < bmin { bmin = a.branch_points }
+            if p.crown_r > 1.0e-9 {
+                let fr = a.max_dist / p.crown_r
+                if fr > fmax { fmax = fr }
+            }
+            stray += a.stray
+            kk += 1u64
+        }
+        out.push_str("  {\"species\": ${spa}, \"clusters_min\": ${cmin}, \"clusters_max\": ${cmax}, \"branch_points_min\": ${bmin}, \"max_frac\": ${fmt_dec(fmax, 5)}, \"stray\": ${stray}}")
+        if spa + 1u64 < SPECIES_COUNT { out.push_str(",\n") } else { out.push_str("\n") }
+        spa += 1u64
+    }
+    out.push_str(" ]\n}\n")
+    out.to_str() ?? "{}"
+}
+
+priv fn cov_min_of(sp: u64, seed: u64) -> f64 {
+    crown_coverage(sp, seed, LOD_NEAR).min_view
+}
+
 priv fn srgb_lin_f(v: u64) -> f32 {
     let c = v.to_f64() / 255.0
     let l = if c <= 0.04045 { c / 12.92 } else { std.f64.pow((c + 0.055) / 1.055, 2.4) }
@@ -935,6 +1246,25 @@ priv fn srgb_lin_f(v: u64) -> f32 {
 
 fn main() -> u8 {
     provide { std.sys.Host } {
+        let args = std.os.args()
+        let tiles_dir = ""
+        let ai = 0u64
+        while ai < args.len() {
+            if args[ai] == "--tiles-dir" && ai + 1u64 < args.len() {
+                tiles_dir = args[ai + 1u64].clone()
+            }
+            ai += 1u64
+        }
+        if tiles_dir.len() > 0u64 {
+            let ok = write_tiles_dir(tiles_dir.clone())
+            if ok {
+                say("flora tiles written to ${tiles_dir}\n")
+                return 0u8
+            } else {
+                say("flora tiles FAILED\n")
+                return 1u8
+            }
+        }
         let ok = true
         // Texture fixtures + stats table.
         let tsv = std.bytes.Bytes.new()
@@ -957,10 +1287,73 @@ fn main() -> u8 {
         }
         if !save_text("tests/fixtures/flora_textures.tsv", tsv.to_str() ?? "") { ok = false }
         if !save_text("tests/fixtures/flora_bark.tsv", btsv.to_str() ?? "") { ok = false }
+        // v0.7 fixtures: leaf ORM atlases (2x1024²) + single-blade atlas.
+        if !save_bytes("tests/fixtures/leaf_orm_broadleaf.png", leaf_orm_png(ATLAS_BROADLEAF)) { ok = false }
+        if !save_bytes("tests/fixtures/leaf_orm_maple.png", leaf_orm_png(ATLAS_MAPLE)) { ok = false }
+        if !save_bytes("tests/fixtures/atlas_blade_geo.png", blade_geo_png()) { ok = false }
+        if !save_text("tests/fixtures/flora_v7_textures.tsv", gen_v7_textures_tsv()) { ok = false }
         if !save_text("tests/fixtures/flora_v4_measured.json", gen_measured_v4()) { ok = false }
         if !save_text("tests/fixtures/flora_v5_measured.json", gen_measured_v5()) { ok = false }
         if !save_text("tests/fixtures/flora_v6_measured.json", gen_measured_v6()) { ok = false }
+        if !save_text("tests/fixtures/flora_v7_measured.json", gen_measured_v7()) { ok = false }
         if ok { say("flora fixtures written\n") } else { say("flora fixtures FAILED\n") }
         if ok { 0u8 } else { 1u8 }
     }
+}
+
+// ---------------------------------------------------------------- --tiles-dir bake
+
+priv fn save_tile(dir: str, name: str, bytes: Vec<u8>, w: u64, h: u64, mut mf: std.bytes.Bytes) -> bool needs { std.sys.Fs } {
+    let path = std.path.join(dir.clone(), name.clone())
+    let okb = try {
+        std.sys.Fs.write(path, bytes) ?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !okb { return false }
+    mf.push_str("${name}\t${w}\t${h}\t${w * h * 4u64}\t${bytes.len()}\t${sha_hex(bytes)}\n")
+    true
+}
+
+priv fn write_tiles_dir(dir: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.make_dir_all(dir.clone()) ?? ()
+    let mf = std.bytes.Bytes.new()
+    mf.push_str("name\tw\th\tdecoded_bytes\tpng_bytes\tsha256\n")
+    let ok = true
+    // 11 leaf/ground atlases + rock + grass blades.
+    let k = 0u64
+    while k < ATLAS_COUNT {
+        let a = leaf_atlas(k)
+        let pb = leaf_atlas_png(k)
+        if !save_tile(dir.clone(), "atlas_${atlas_name(k)}.png", pb, a.w, a.h, mut mf) { ok = false }
+        k += 1u64
+    }
+    let ra = leaf_atlas(ATLAS_ROCK)
+    if !save_tile(dir.clone(), "atlas_rock_surface.png", leaf_atlas_png(ATLAS_ROCK), ra.w, ra.h, mut mf) { ok = false }
+    let ga = leaf_atlas(ATLAS_GRASS_BLADES)
+    if !save_tile(dir.clone(), "atlas_grass_blades.png", leaf_atlas_png(ATLAS_GRASS_BLADES), ga.w, ga.h, mut mf) { ok = false }
+    // v0.7: single-blade atlas + 2 leaf ORM atlases.
+    let ba = blade_geo_atlas()
+    if !save_tile(dir.clone(), "atlas_blade_geo.png", blade_geo_png(), ba.w, ba.h, mut mf) { ok = false }
+    let o0 = leaf_orm_atlas(ATLAS_BROADLEAF)
+    if !save_tile(dir.clone(), "leaf_orm_broadleaf.png", leaf_orm_png(ATLAS_BROADLEAF), o0.w, o0.h, mut mf) { ok = false }
+    let o1 = leaf_orm_atlas(ATLAS_MAPLE)
+    if !save_tile(dir.clone(), "leaf_orm_maple.png", leaf_orm_png(ATLAS_MAPLE), o1.w, o1.h, mut mf) { ok = false }
+    // Bark albedo + normal maps.
+    let b = 0u64
+    while b < BARK_COUNT {
+        let t = bark_texture(b)
+        let n = bark_normal(b)
+        if !save_tile(dir.clone(), "bark_${bark_name(b)}.png", bark_png(b), t.w, t.h, mut mf) { ok = false }
+        if !save_tile(dir.clone(), "bark_${bark_name(b)}_normal.png", bark_normal_png(b), n.w, n.h, mut mf) { ok = false }
+        b += 1u64
+    }
+    if !save_text(std.path.join(dir.clone(), "manifest.tsv".clone()), mf.to_str() ?? "") { ok = false }
+    let notes = std.bytes.Bytes.new()
+    notes.push_str("# Baked flora tiles (`flora` v0.7.0)\n\n")
+    notes.push_str("Generated by the library itself — do not hand-edit. Written by\n`blood run --release flora.main -- --tiles-dir <dir>`.\n\n")
+    notes.push_str("Bake matrix: 26 PNGs — 9 leaf/ground atlases (4x1024² + 5x512²), standalone 256² rock, 512² dense grass-blade atlas, 512² single-blade atlas (`ATLAS_BLADE_GEO`), 2x1024² leaf ORM atlases (`leaf_orm_broadleaf.png`, `leaf_orm_maple.png`; R inner-leaf AO, G roughness, B 0, A transmission mask; upload linear, clamp, mips), 6 bark albedo + 6 bark normal maps (512x1024). Decoded base-level bytes: 57,933,824 B = 55.25 MiB (v0.6 46.25 MiB + 8 MiB ORM + 1 MiB blade atlas). `manifest.tsv` pins name, dimensions, decoded/PNG byte sizes and sha256. `flora` stays GPU-free; see README for the gpu3d v0.14 draw recipe (leaf_transmission, wind flutter, cutout_lod_max).\n")
+    if !save_text(std.path.join(dir.clone(), "NOTES.md".clone()), notes.to_str() ?? "") { ok = false }
+    ok
 }

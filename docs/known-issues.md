@@ -1,19 +1,95 @@
-## Burn-down status (2026-12-27) — v0.6.0
+## Burn-down status (2026-12-27) — v0.7.0
 
-31 KI rows (KI-1..KI-31): 25 historical rows carried forward with v0.5.1
-status noted, 6 new rows (KI-26..KI-31), all accepted/documented, 0 open.
-Version v0.6.0 (Blood 0.0.19); evidence: fresh workspace copy `blood check .`
-+ `BLOOD_NO_VERDICT_CACHE=1 blood test .` **53/53 passed**, scratch numeric
-probe `~/.hermes/cache/scratch/flora-v6-probe/ws/plasma/probe6`, and the gpu3d
-v0.13.1 scratch renderer
-`~/.hermes/cache/scratch/flora-v6-probe/ws/plasma/flora6test` whose sheets
-live in `~/.hermes/cache/scratch/flora-v6-probe/out/`:
-`tree_closeup_day.png`, `wind_t0.png`, `wind_t15.png`, `backlit_sunset.png`,
-`grass_closeup.png`, `species_lineup.png`, `forest_day.png` (+ diagnostic
-`conifer_closeup.png`, `bark_closeup.png`, `ground_cover.png`,
-`dbg_grass.png`; 2 vision rounds this version).
+38 KI rows (KI-1..KI-38): 31 historical rows carried forward with v0.6.0
+status noted, 7 new rows (KI-32..KI-38), all accepted/documented, 0 open.
+Version v0.7.0 (Blood 0.0.19); evidence: fresh workspace copy `blood check .`
++ `BLOOD_NO_VERDICT_CACHE=1 blood test .` **61/61 passed**, scratch numeric
+probe `~/.hermes/cache/scratch/flora-v7-dev/ws/probe7`, and spike 0d scratch
+sheets `~/.hermes/cache/scratch/wave11-spike-0d/out/` (`sheet_crown_lacy.png`,
+`sheet_atlas_ab.png`, `sheet_blade_cards.png`, `sheet_dapple.png`,
+`sheet_backlit.png`; the v0.7 library reproduces the 0d broadleaf lacy recipe
+numerically — v0.7 scratch numeric/vision checks recorded in KI-38).
 
-### v0.6.0 rows (new: 6)
+### v0.7.0 rows (new: 7)
+
+- **KI-32 — Lacy near crowns: broadleaf/maple only, seed variance, maple
+  size ×0.91 (Medium).** `lacy_crown_applies` is true only for broadleaf/maple
+  at `LOD_NEAR`; conifer/columnar/shrub/pine/bare and all mid/far LODs stay
+  byte-identical to v0.6 (their coverage gates would fail under lacy). Recipe:
+  ×1.5 cards (near card target 7,200 tris; near total ≈9.5–10.1k), ×0.60 card
+  size broadleaf (maple ×0.91 — ×0.60 pushed maple gap to 21–35 % because maple
+  crowns are wider), half the fill samples anchored on scaffold points (twig
+  clusters), mid/inner-biased fill layers. Reference seeds: broadleaf
+  137/101/255 gap 14.8/16.2/15.5 % (mean 15.5 %, coverage 0.845); maple
+  8.0/14.9/14.4 % (coverage 0.85–0.92). Limits: fixture maple seed 329 is
+  19.7 % gap (coverage 0.803); a 12-seed broadleaf probe spans coverage
+  0.603–0.915 (mean 0.766, gap mean 23.4 %) — tall/low-health crowns (skipped
+  limbs) get sparser than the 8–16 % band. ×2 cards was vetoed (0d NO-GO).
+  `build_tree_v6` / `tree_structure_v6` / `tree_anchor_stats_v6` /
+  `crown_coverage_v6` / `crown_gap_probe_v6` freeze v0.6.
+- **KI-33 — Leaf ORM: alpha overloaded with the transmission mask; linear
+  upload; no 2048² (Medium).** `leaf_orm_atlas` (broadleaf, maple; 2×1024² =
+  8,388,608 B) stores R inner-leaf AO 148–237/239, G roughness 224–241/242,
+  B 0, A transmission mask 51–191/192 (0.20–0.80); transparent texels carry
+  the tile mean (alpha is data, not cutout). The ORM alpha cannot be used as a
+  cutout mask and must be uploaded linear (no sRGB), clamp, mips allowed;
+  gpu3d v0.14 `MeshOpts.leaf_transmission` (uniform flag 128, sampler 6)
+  consumes it. 2048² atlases were rejected (0d NO-GO); texture set is 55.25 MiB
+  (46.25 + 8 MiB ORM + 1 MiB blade atlas). Only broadleaf/maple ship an ORM
+  (conifer/pine/shrub have none — app falls back to flat translucency).
+- **KI-34 — Blade clumps: flat ribbon blades, no LOD/collision, 600 cap
+  (Medium).** `blade_clump_mesh` is 16 tapered ribbon blades (3 segments +
+  tip, 7 tris each = 112 tris / 144 verts), base y = 0 exactly, curved up-biased
+  normals (mean ny ≈ 0.72–0.73), 0.341–0.428 m tall, 512² `ATLAS_BLADE_GEO`
+  (58 % opaque, binary alpha). `ground_cover_batch_blades*` caps at 600 clumps
+  (48,000 B records, 67,200 tris) in 1.15 m jittered cells; no LOD/mip-aware
+  thinning, no collision, base sits at sampled height (caller/grid must seat
+  on terrain). Vision: reads as individual blades up close, thins out at
+  20–40 m; card clumps (`grass_clump_mesh`, 24–30 tris) remain the cheap path
+  and forest-scale understory still dots out.
+- **KI-35 — Species mix priors are hand-tuned, pure flora codes 0..5
+  (Low).** `species_mix_for` maps Wave 11 density-grid `dominant_class` codes
+  (none/grass/scrub/tree/built/water) to deterministic weighted mixes: tree →
+  broadleaf/maple/conifer/pine with ±20 % per-species seed jitter normalised to
+  sum 1; scrub → shrub ≥0.60 + columnar small; grass → empty (clumps only via
+  `clump_density_for` 0.85×); built/none/water → empty; tree cells below
+  1 tree/ha or 5 % veg → empty. Priors are not ecological survey data; the
+  app/terrain adapter must map its own class enum to 0..5; there is no
+  in-flora terrain adapter. `trees_for_cell` rounds `tph·area/10000` and caps.
+- **KI-36 — No 2048² atlases (0d NO-GO); dapple pattern note (Low).**
+  Wave 11 spike 0d measured 2048² leaf atlases as NO-GO: `sheet_atlas_ab.png`
+  vision scored 1024² 8/10 for the painterly foliage style (2048² no visible
+  payoff, worth ~6.5–7/10 over 1024², only useful for hero close-ups); v0.7
+  keeps atlases ≤1024² and texture set at 55.25 MiB. Dapple note: the 0d
+  `sheet_dapple.png` comparison scored current card shadows **3/10** vs
+  **9/10** ideal — shadows are near-solid/clumpy with too few pinholes, so
+  dapple remains a card-shadow ID; no dapple texture/gobo is shipped in flora.
+  N·V golden rim was rejected (N·V golden rim NO-GO); the warm rim must come
+  from ORM transmission (`leaf_transmission`) — the 0d backlit check
+  (`sheet_backlit.png` 4/5) stayed unclipped (strict foliage-mask peak
+  ~219,189,115, below the 245 sRGB clip limit).
+- **KI-37 — gpu3d v0.14 consumer wiring stays app-side; flora is GPU-free
+  (Low).** flora exports `leaf_orm_*`, `WindSpec.flutter_*` /
+  `flora_wind_flutter`, `blade_wind().flutter_*` and `blade_geo_atlas()`, but
+  does not call gpu3d. The named consumer recipe (README) is: leaf albedo sRGB
+  + ORM linear clamp/mips, `MeshOpts.leaf_transmission = true`, `Wind` with
+  flutter, `ShadowConfig.cutout_lod_max` via `gpu3d_shadow_new`, SSR optional
+  (`gpu3d_ssr_*`, ≤ +0.7 ms gate, measured +0.125–0.161 ms at 12 steps),
+  contact shadows default OFF. No full v0.7 gpu3d render rig ran in this
+  version (numeric/structural evidence + 0d sheets only) — see KI-38.
+- **KI-38 — v0.7 vision evidence is the 0d spike sheets plus numeric checks,
+  not a fresh gpu3d v0.14 sheet set (Medium).** Spike 0d sheets visually
+  reviewed: `sheet_crown_lacy.png` **3.5/5** (gapped twig-clustered crown, but
+  uneven porosity — solid apex vs patchy mid/lower-right — stiff Y scaffold,
+  noisy clusters, solid shadow); `sheet_blade_cards.png` **2/5** overall
+  (close-up ~3, distance ~1: boxy clump silhouettes, collapses to dark
+  blocks/specks at range); `sheet_backlit.png` **4/5** (warm golden-lime rim,
+  unclipped, peak ~219,189,115); `sheet_atlas_ab.png` 8/10 (1024² holds up;
+  2048² NO-GO); `sheet_dapple.png` 3/10 current vs 9/10 ideal. A fresh v0.7
+  gpu3d v0.14 multi-sheet render pass (lacy closeup vs v0.6, blade at 20–40 m,
+  dapple) remains for the next phase.
+
+### v0.6.0 rows (carried; status 2026-12-27 v0.6.0)
 
 - **KI-26 — Wind limits: normals not rotated, base-at-y=0 height assumption,
   instanced-sprite local height (Low).** gpu3d v0.13 wind displaces world XZ
@@ -384,3 +460,10 @@ multiple vision rounds (see `tests/fixtures/NOTES.md`).
 | KI-29 | 2026-12-27 | Medium | Near branch window undercuts crown (shelf/Y scaffold look), near/mid lower silhouette differs, scaffold hierarchy thin | `LOW_BARE_BASE_FRAC`, `CROWN_BASE_RAISED_FRAC`, `SCAFFOLD_LIMB_RADIUS_K` | branch_visibility probe + `tree_closeup_day` N=2 vision rounds |
 | KI-30 | 2026-12-27 | Medium | Conifer whorl articulation (5–7 boughs/tier, 0.82 tier step, 3 vols) still reads fuzzy/merged at lineup distance | `build_v5_conifer`, `CONIFER_TIER_STEP_K`, `CONIFER_CORE_OPEN_K` | bough-count/notch/coverage tests + lineup vision |
 | KI-31 | 2026-12-27 | Medium | v0.6 vision verdicts: tree 2.5, wind 3, backlit 2–2.5, grass 3, lineup ~2.3–2.4, forest 2–2.25; crown shape/occluded snag/flat ground residuals | whole library + scratch renderer | 2 vision rounds on `flora-v6-probe/out/*.png` |
+| KI-32 | 2026-12-27 | Medium | Lacy near crowns broadleaf/maple only (×1.5 cards, ×0.60 size, maple ×0.91, twig clusters); seed gap spread 8–35 %, 12-seed broadleaf cov 0.603–0.915, ×2 vetoed | `lacy_crown_applies`, `LACY_CARD_*`, `crown_fill` | v0.7 lacy unit test + fixture `lacy`/`lacy_ref` + probe sweeps |
+| KI-33 | 2026-12-27 | Medium | Leaf ORM 2×1024² (+8 MiB): alpha = transmission mask (not cutout), linear upload, broadleaf/maple only; no 2048² | `src/leaf_orm.blood`, `leaf_transmission` recipe | ORM channel/alpha tests + `flora_v7_textures.tsv` |
+| KI-34 | 2026-12-27 | Medium | Blade clumps: 16 flat ribbon blades 112 tris, no LOD/collision, base on caller/grid height, 600 cap/48,000 B/67,200 tris; thin at 20–40 m | `src/blades.blood`, `ATLAS_BLADE_GEO`, `ground_cover_batch_blades*` | blade/collision/scatter tests + 0d `sheet_blade_cards.png` |
+| KI-35 | 2026-12-27 | Low | Species-mix priors hand-tuned; class codes 0..5 require app/terrain adapter mapping; no ecological data | `src/species_mix.blood` | class/weight/trees_for_cell tests + fixture `species_mix` |
+| KI-36 | 2026-12-27 | Low | 2048² atlases NO-GO (stay ≤1024²); dapple is broad card-shadow blobs not sun flecks; N·V golden rim NO-GO; backlit ORM peak unclipped ~219,189,115 | `texture_memory_total`, `leaf_orm`, backlit recipe | 0d `sheet_dapple.png` / `sheet_backlit.png` + peak check |
+| KI-37 | 2026-12-27 | Low | gpu3d v0.14 wiring (`leaf_transmission`, `Wind.flutter_*`, `cutout_lod_max`, SSR opt) stays app-side; flora GPU-free; no fresh v0.7 render rig | README v0.14 recipe; `src/wind.blood`, `src/blades.blood` | API/field tests + gpu3d v0.14 README cross-check |
+| KI-38 | 2026-12-27 | Medium | v0.7 vision evidence = 0d spike sheets + numeric probes, not a fresh multi-sheet gpu3d v0.14 pass; lacy partial GO, blades thin at distance | whole library + spike 0d | 0d sheets `wave11-spike-0d/out/sheet_*.png` + v0.7 probe7 |

@@ -48,6 +48,39 @@ pub const CONIFER_TIER_STEP_K: f64 = 0.82
 /// Conifer inner-core thinning (fraction of inner samples skipped, v0.6).
 pub const CONIFER_CORE_OPEN_K: f64 = 0.60
 
+// ---------------------------------------------------------------- v0.7 tuning
+/// Lacy near-crown card-count multiplier (spike 0d GO-partial: x1.5 cards on
+/// broadleaf/maple near LOD only; x2 gave no visible gain and 12k tris).
+pub const LACY_CARD_COUNT_K: f64 = 1.5
+/// Lacy near-crown card-size multiplier (x0.60: smaller cards open sky gaps;
+/// x0.75 still read as a solid loaf in spike 0d) for broadleaf; maple uses a
+/// larger factor (`LACY_CARD_SIZE_K_MAPLE = 0.90`) because maple crowns are
+/// wider, so x0.60 pushes maple below the 8-16 % gap band and the 0.80
+/// coverage gate (see README Limits / KI-32).
+pub const LACY_CARD_SIZE_K: f64 = 0.60
+/// Maple lacy card-size multiplier: x0.91 keeps maple near coverage 0.80-
+/// 0.92 and envelope sky gap 8.4-15.3 % on the 0d reference seeds (inside the
+/// 8-16 % band; fixture seed 329 sits at ~0.80 coverage).
+pub const LACY_CARD_SIZE_K_MAPLE: f64 = 0.91
+/// Lacy card-size multiplier for the species that take the v0.7 lacy recipe
+/// (broadleaf 0.60, maple 0.90; others 1.0).
+pub fn lacy_size_k_for(species: u64) -> f64 {
+    let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
+    if sp == SPECIES_MAPLE { LACY_CARD_SIZE_K_MAPLE } else if sp == SPECIES_BROADLEAF { LACY_CARD_SIZE_K } else { 1.0 }
+}
+/// Silhouette sky-gap band (envelope coverage probe): lacy near crowns sit
+/// in 8-16 % (broadleaf/maple fixture mean ~15.5 %, coverage ~0.845).
+pub const LACY_GAP_BAND_MIN: f64 = 0.08
+pub const LACY_GAP_BAND_MAX: f64 = 0.16
+/// True only for the species/LODs that take the v0.7 lacy near recipe:
+/// broadleaf (0) and maple (4) at near LOD. Conifer/columnar/shrub keep the
+/// v0.6 closed shell (their v0.6 coverage gates would fail under lacy).
+pub fn lacy_crown_applies(species: u64, lod: u64) -> bool {
+    let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
+    let lodn = if lod == LOD_FAR { LOD_FAR } else if lod == LOD_MID { LOD_MID } else { LOD_NEAR }
+    lodn == LOD_NEAR && (sp == SPECIES_BROADLEAF || sp == SPECIES_MAPLE)
+}
+
 // ---------------------------------------------------------------- crown envelope
 
 /// Crown-form variant for `(species, seed)`, deterministic:
@@ -265,23 +298,28 @@ pub struct TreeStructure {
     pub crown_r: f64
 }
 
-/// Builds the current (v0.6) tree for `(species, seed, lod)` and reports
+/// Builds the current (v0.7) tree for `(species, seed, lod)` and reports
 /// skeleton levels, taper radii, cluster/card counts and triangle totals.
 /// Unknown species → broadleaf.
 pub fn tree_structure(species: u64, seed: u64, lod: u64) -> TreeStructure {
-    tree_structure_ex(species, seed, lod, true)
+    tree_structure_ex(species, seed, lod, true, true)
+}
+
+/// Frozen v0.6.0 structure report (`build_tree_v6` recipe, no lacy near).
+pub fn tree_structure_v6(species: u64, seed: u64, lod: u64) -> TreeStructure {
+    tree_structure_ex(species, seed, lod, true, false)
 }
 
 /// Frozen v0.5.1 structure report (`build_tree_v5` recipe).
 pub fn tree_structure_v5(species: u64, seed: u64, lod: u64) -> TreeStructure {
-    tree_structure_ex(species, seed, lod, false)
+    tree_structure_ex(species, seed, lod, false, false)
 }
 
-priv fn tree_structure_ex(species: u64, seed: u64, lod: u64, v6: bool) -> TreeStructure {
+priv fn tree_structure_ex(species: u64, seed: u64, lod: u64, v6: bool, lacy: bool) -> TreeStructure {
     let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
     let p = tree_params(sp, seed)
     let mut_sk = skel_new()
-    let (bark, cards, track) = build_v5_ex(sp, seed, lod, mut mut_sk, v6)
+    let (bark, cards, track) = build_v5_ex_cfg(sp, seed, lod, mut mut_sk, v6, LACY_CARD_COUNT_K, lacy_size_k_for(sp), lacy)
     let cards_n = card_mesh_tris(cards) / 2u64
     TreeStructure {
         species: sp, seed: seed, lod: lod,
@@ -504,7 +542,7 @@ priv fn volume_at(
     let r = card_size_range(species, p, lod)
     let span_hi = n_hi - n_lo + 1u64
     let n = n_lo + (rng_next(mut rng) % span_hi)
-    leaf_volume(mut cc, mut rng, p, center, dir, r[0] * size_k, r[1] * size_k, n)
+    leaf_volume(mut cc, mut rng, p, center, dir, r[0] * size_k * cc.size_k, r[1] * size_k * cc.size_k, n)
 }
 
 /// Adds one wood segment with bark UVs (`bark_prism`).
@@ -588,6 +626,14 @@ priv fn crown_fill(
         let az = p.yaw + (sec_i.to_f64() + 0.5 + (u1 - 0.5) * 0.72) * sector_w + pass.to_f64() * 0.19
         let pm = pass % 4u64
         let mut_rf = if is_far { 0.62 + 0.38 * u2 }
+            else if cc.lacy {
+                // v0.7 lacy near: mid/inner-biased fill so the outer shell
+                // lets sky through the silhouette (gap band 8-16 %).
+                if pm == 0u64 { 0.60 + 0.32 * u2 }
+                else if pm == 1u64 { 0.42 + 0.34 * u2 }
+                else if pm == 2u64 { 0.20 + 0.32 * u2 }
+                else { 0.12 + 0.86 * u2 }
+            }
             else if pm == 0u64 { 0.84 + 0.14 * u2 }
             else if pm == 1u64 { 0.52 + 0.30 * u2 }
             else if pm == 2u64 { 0.24 + 0.30 * u2 }
@@ -637,6 +683,7 @@ priv fn crown_fill(
             let dz = pt0.z - bp.z
             let dl = std.f64.sqrt(dx * dx + dy * dy + dz * dz)
             let mut_pos = pt0
+            let mut_axis = v3(std.f64.cos(az) * 0.85, 0.42 + 0.35 * u2, std.f64.sin(az) * 0.85)
             if is_far {
                 if dl > tol_far {
                     let k = tol_far / dl
@@ -653,7 +700,14 @@ priv fn crown_fill(
                     mut_pos = v3(bp.x + dx * k, bp.y + dy * k, bp.z + dz * k)
                 }
             }
-            let axis = v3(std.f64.cos(az) * 0.85, 0.42 + 0.35 * u2, std.f64.sin(az) * 0.85)
+            // v0.7 lacy near: a share of fill samples anchor the cluster
+            // directly on the nearest scaffold limb / secondary / twig
+            // (twig-attached leaf clusters inside the crown, not only on the
+            // outer shell); spike 0d used half the fill samples.
+            if cc.lacy && !is_far && !is_mid && (pass % 2u64) == 1u64 {
+                let aj = rand_offset(mut rng, p.crown_r * 0.055)
+                mut_pos = bp.add(aj)
+            }
             let mut_n_lo = n_lo
             let mut_n_hi = n_hi
             if is_far {
@@ -664,8 +718,8 @@ priv fn crown_fill(
                 mut_n_hi = 2u64
             }
             let base_taper = if !is_far && t < 0.12 && species != SPECIES_SHRUB { 0.72 + 0.28 * (t / 0.12) } else { 1.0 }
-            let tsize = size_k * crown_taper_k(species, t) * base_taper
-            volume_at(mut cc, mut rng, p, species, lod, mut_pos, axis, tsize, mut_n_lo, mut_n_hi)
+            let tsize = size_k * cc.size_k * crown_taper_k(species, t) * base_taper
+            volume_at(mut cc, mut rng, p, species, lod, mut_pos, mut_axis, tsize, mut_n_lo, mut_n_hi)
             guard += 1u64
         }
     }
@@ -864,7 +918,7 @@ priv fn build_v5_round(
     cc.track.branches.push(l_mid)
     cc.track.branches.push(l_end)
     // Single coherent envelope fill to the card budget.
-    let target = card_tri_target(species, lod)
+    let target = (card_tri_target(species, lod).to_f64() * cc.count_k).to_u64()
     crown_fill(mut bark, mut cc, mut r, p, species, form, lod, target, 1.0, 2u64, 3u64, v6)
 }
 
@@ -994,7 +1048,7 @@ priv fn build_v5_conifer(
         volume_at(mut cc, mut r, p, SPECIES_CONIFER, lod, cpos, v3(std.f64.cos(aaz) * 0.4, 1.0, std.f64.sin(aaz) * 0.4), 0.72 * crown_taper_k(SPECIES_CONIFER, t_ap), 2u64, 3u64)
         k += 1u64
     }
-    let target = card_tri_target(SPECIES_CONIFER, lod)
+    let target = (card_tri_target(SPECIES_CONIFER, lod).to_f64() * cc.count_k).to_u64()
     crown_fill(mut bark, mut cc, mut r, p, SPECIES_CONIFER, form, lod, target, 1.0, 2u64, 3u64, v6)
 }
 
@@ -1163,7 +1217,7 @@ priv fn build_v5_pine(
         volume_at(mut cc, mut r, p, SPECIES_PINE, lod, pos, v3(std.f64.cos(paz), 0.55, std.f64.sin(paz)), 0.95, 2u64, 3u64)
         pi += 1u64
     }
-    let target = card_tri_target(SPECIES_PINE, lod)
+    let target = (card_tri_target(SPECIES_PINE, lod).to_f64() * cc.count_k).to_u64()
     crown_fill(mut bark, mut cc, mut r, p, SPECIES_PINE, form, lod, target, 1.0, 2u64, 3u64, v6)
 }
 
@@ -1275,7 +1329,7 @@ priv fn build_v5_columnar(
         volume_at(mut cc, mut r, p, SPECIES_COLUMNAR, lod, pos, v3(std.f64.cos(aaz) * 0.4, 1.0, std.f64.sin(aaz) * 0.4), 0.82 * crown_taper_k(SPECIES_COLUMNAR, t_ap), 2u64, 3u64)
         k += 1u64
     }
-    let target = card_tri_target(SPECIES_COLUMNAR, lod)
+    let target = (card_tri_target(SPECIES_COLUMNAR, lod).to_f64() * cc.count_k).to_u64()
     crown_fill(mut bark, mut cc, mut r, p, SPECIES_COLUMNAR, form, lod, target, 1.0, 2u64, 3u64, v6)
 }
 
@@ -1362,7 +1416,7 @@ priv fn build_v5_shrub(
         }
         si += 1u64
     }
-    let target = card_tri_target(SPECIES_SHRUB, lod)
+    let target = (card_tri_target(SPECIES_SHRUB, lod).to_f64() * cc.count_k).to_u64()
     crown_fill(mut bark, mut cc, mut r, p, SPECIES_SHRUB, form, lod, target, 1.0, 2u64, 3u64, v6)
 }
 
@@ -1549,7 +1603,7 @@ priv fn build_v5_far(mut bark: MeshBuf, mut cc: CardCtx, p: TreeParams, species:
         cc.track.branches.push(bp)
         ai += 1u64
     }
-    let target = card_tri_target(species, LOD_FAR)
+    let target = (card_tri_target(species, LOD_FAR).to_f64() * cc.count_k).to_u64()
     crown_fill(mut bark, mut cc, mut r, p, species, form, LOD_FAR, target, 1.0, 2u64, 2u64, v6)
 }
 
@@ -1559,13 +1613,28 @@ priv fn build_v5_far(mut bark: MeshBuf, mut cc: CardCtx, p: TreeParams, species:
 /// the growth model per species and returns `(bark, cards, track)`; `sk`
 /// receives the skeleton counters.
 priv fn build_v5_ex(species: u64, seed: u64, lod: u64, mut sk: SkelCount, v6: bool) -> (MeshBuf, CardMesh, AnchorTrack) {
+    build_v5_ex_cfg(species, seed, lod, mut sk, v6, 1.0, 1.0, false)
+}
+
+/// Recipe-configured build: `v6` selects the v0.6 growth recipe (vs frozen
+/// v0.5.1) and `lacy` enables the v0.7 lacy near crown (x1.5 card target,
+/// x0.60 card size, twig-attached clusters, mid/inner fill) **only** for
+/// broadleaf/maple at LOD_NEAR — every other species/LOD ignores the lacy
+/// multipliers so their v0.6 coverage gates stay intact.
+priv fn build_v5_ex_cfg(
+    species: u64, seed: u64, lod: u64, mut sk: SkelCount, v6: bool,
+    count_k: f64, lacy_size_k: f64, lacy: bool
+) -> (MeshBuf, CardMesh, AnchorTrack) {
     let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
     let p = tree_params(sp, seed)
     let spec = textures_for(sp)
     let crown_c = crown_center(sp, p)
     let track = anchor_new()
-    let size_k = 1.0
+    let use_lacy = lacy && lacy_crown_applies(sp, lod)
+    let size_k = if use_lacy { lacy_size_k } else { 1.0 }
     let cc = card_ctx_new(spec.leaf_atlas, crown_c, move track, size_k)
+    cc.count_k = if use_lacy { count_k } else { 1.0 }
+    cc.lacy = use_lacy
     if v6 && (sp == SPECIES_BROADLEAF || sp == SPECIES_MAPLE || sp == SPECIES_COLUMNAR) {
         cc.floor_y = CROWN_BASE_RAISED_FRAC * p.height
         // v0.6 near open lower crown: broadleaf/maple skip every leaf volume
@@ -1600,9 +1669,15 @@ priv fn build_v5_ex(species: u64, seed: u64, lod: u64, mut sk: SkelCount, v6: bo
     (bark, cards, move cc.track)
 }
 
-/// Current (v0.6) growth-model build.
+/// v0.6 growth-model build (frozen recipe pinned by `flora_v6_measured.json`).
 priv fn build_v5_full(species: u64, seed: u64, lod: u64, mut sk: SkelCount) -> (MeshBuf, CardMesh, AnchorTrack) {
     build_v5_ex(species, seed, lod, mut sk, true)
+}
+
+/// v0.7 growth-model build: v0.6 recipe + lacy near crowns for broadleaf/maple.
+priv fn build_v7_full(species: u64, seed: u64, lod: u64, mut sk: SkelCount) -> (MeshBuf, CardMesh, AnchorTrack) {
+    let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
+    build_v5_ex_cfg(species, seed, lod, mut sk, true, LACY_CARD_COUNT_K, lacy_size_k_for(sp), true)
 }
 
 /// Frozen v0.5.1 growth-model build (pinned by `flora_v5_measured.json`).
@@ -1610,12 +1685,19 @@ priv fn build_v5_full_legacy(species: u64, seed: u64, lod: u64, mut sk: SkelCoun
     build_v5_ex(species, seed, lod, mut sk, false)
 }
 
-/// Current (v0.6) textured meshes for `(species, seed, lod)`: near/mid return
-/// bark + leaf-cluster card mesh; far returns a simple bark trunk + billboard-
-/// ish cluster cards (no tint-slot silhouettes; `slots` empty in `TreeParts`).
+/// Frozen v0.6.0 textured meshes for `(species, seed, lod)` (no lacy near).
 pub fn build_v5_meshes(species: u64, seed: u64, lod: u64) -> (MeshBuf, CardMesh) {
     let mut_sk = skel_new()
     let (bark, cards, _track) = build_v5_full(species, seed, lod, mut mut_sk)
+    (bark, cards)
+}
+
+/// v0.7.0 textured meshes for `(species, seed, lod)`: v0.6 recipe with lacy
+/// near crowns on broadleaf/maple (×1.5 cards / ×0.60 size, twig-attached
+/// clusters, mid/inner fill). Other species/LODs are identical to v0.6.
+pub fn build_v7_meshes(species: u64, seed: u64, lod: u64) -> (MeshBuf, CardMesh) {
+    let mut_sk = skel_new()
+    let (bark, cards, _track) = build_v7_full(species, seed, lod, mut mut_sk)
     (bark, cards)
 }
 
@@ -1645,10 +1727,10 @@ pub fn build_tree_v5(species: u64, seed: u64, lod: u64) -> TreeParts {
     TreeParts { slots: slots, bark: bark, cards: cards, species: sp, seed: seed, lod: lod, params: p }
 }
 
-/// v0.6.0 tree build for `(species, seed, lod)`: same signature/structure as
-/// `build_tree_v5` with visible branch structure (near LOD: raised crown base
-/// 0.335 H, lower-shell windows below 0.46 H, thicker scaffolds + under-crown
-/// limbs), conifer whorl articulation, and all v0.5.1 crown/material work.
+/// v0.6.0 tree build for `(species, seed, lod)`: frozen at the v0.6 recipe
+/// (visible branch structure on near LOD: raised crown base 0.335 H,
+/// lower-shell windows below 0.46 H, thicker scaffolds + under-crown limbs;
+/// conifer whorl articulation; no lacy near) for the pinned v0.6 fixture.
 pub fn build_tree_v6(species: u64, seed: u64, lod: u64) -> TreeParts {
     let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
     let p = tree_params(sp, seed)
@@ -1660,6 +1742,49 @@ pub fn build_tree_v6(species: u64, seed: u64, lod: u64) -> TreeParts {
     }
     let lodn = if lod == LOD_FAR { LOD_FAR } else if lod == LOD_MID { LOD_MID } else { LOD_NEAR }
     let (bark, cards) = build_v5_meshes(sp, seed, lodn)
+    TreeParts { slots: slots, bark: bark, cards: cards, species: sp, seed: seed, lod: lod, params: p }
+}
+
+/// v0.7.0 tree build for `(species, seed, lod)`: v0.6 structure plus **lacy
+/// near crowns** for broadleaf (0) and maple (4) only — ×1.5 card target,
+/// ×0.60 card size, half the near fill clusters twig-attached on scaffold
+/// limbs, mid/inner-biased fill layers (coverage ~0.845, envelope sky gap
+/// 15.5 %, near ~9.6k tris). Conifer/columnar/shrub/pine and mid/far LODs
+/// keep the v0.6 closed shell.
+pub fn build_tree_v7(species: u64, seed: u64, lod: u64) -> TreeParts {
+    let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
+    let p = tree_params(sp, seed)
+    let slots = Vec.with_capacity<MeshBuf>(SLOT_COUNT)
+    let i = 0u64
+    while i < SLOT_COUNT {
+        slots.push(mesh_new())
+        i += 1u64
+    }
+    let lodn = if lod == LOD_FAR { LOD_FAR } else if lod == LOD_MID { LOD_MID } else { LOD_NEAR }
+    let (bark, cards) = build_v7_meshes(sp, seed, lodn)
+    TreeParts { slots: slots, bark: bark, cards: cards, species: sp, seed: seed, lod: lod, params: p }
+}
+
+/// Tuning helper (spike 0d recipe sweep): builds `(species, seed, lod)` with a
+/// card-count multiplier `count_pct` (e.g. 150 = ×1.5, 200 = ×2.0) and card
+/// size multiplier `size_pct` (e.g. 60 = ×0.60), applying the lacy near-crown
+/// anchors/fill only at LOD_NEAR for broadleaf/maple. Used by tests and
+/// probes to reproduce the 0d sweep; `build_tree` uses the tuned defaults
+/// (`LACY_CARD_COUNT_K`, `LACY_CARD_SIZE_K`).
+pub fn build_tree_lacy(species: u64, seed: u64, count_pct: u64, size_pct: u64, lod: u64) -> TreeParts {
+    let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
+    let p = tree_params(sp, seed)
+    let slots = Vec.with_capacity<MeshBuf>(SLOT_COUNT)
+    let i = 0u64
+    while i < SLOT_COUNT {
+        slots.push(mesh_new())
+        i += 1u64
+    }
+    let lodn = if lod == LOD_FAR { LOD_FAR } else if lod == LOD_MID { LOD_MID } else { LOD_NEAR }
+    let ck = if count_pct < 10u64 { 1.0 } else { count_pct.to_f64() / 100.0 }
+    let sk_sz = if size_pct < 10u64 { 1.0 } else { size_pct.to_f64() / 100.0 }
+    let mut_sk = skel_new()
+    let (bark, cards, _track) = build_v5_ex_cfg(sp, seed, lodn, mut mut_sk, true, ck, sk_sz, true)
     TreeParts { slots: slots, bark: bark, cards: cards, species: sp, seed: seed, lod: lod, params: p }
 }
 
@@ -1686,23 +1811,28 @@ pub fn build_tree_v4(species: u64, seed: u64, lod: u64) -> TreeParts {
     }
 }
 
-/// Anchor stats of the current (v0.6) near recipe: every cluster centre must
+/// Anchor stats of the current (v0.7) near recipe: every cluster centre must
 /// lie within `crown_r * ANCHOR_TOL_FRAC` of a recorded branch/wood anchor.
 pub fn tree_anchor_stats(species: u64, seed: u64) -> AnchorStats {
-    tree_anchor_stats_ex(species, seed, true)
+    tree_anchor_stats_ex(species, seed, true, true)
+}
+
+/// Anchor stats of the frozen v0.6.0 near recipe (`build_tree_v6`).
+pub fn tree_anchor_stats_v6(species: u64, seed: u64) -> AnchorStats {
+    tree_anchor_stats_ex(species, seed, true, false)
 }
 
 /// Anchor stats of the frozen v0.5.1 near recipe (pinned by
 /// `flora_v5_measured.json`).
 pub fn tree_anchor_stats_v5(species: u64, seed: u64) -> AnchorStats {
-    tree_anchor_stats_ex(species, seed, false)
+    tree_anchor_stats_ex(species, seed, false, false)
 }
 
-priv fn tree_anchor_stats_ex(species: u64, seed: u64, v6: bool) -> AnchorStats {
+priv fn tree_anchor_stats_ex(species: u64, seed: u64, v6: bool, lacy: bool) -> AnchorStats {
     let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
     let p = tree_params(sp, seed)
     let mut_sk = skel_new()
-    let (_bark, _cards, track) = build_v5_ex(sp, seed, LOD_NEAR, mut mut_sk, v6)
+    let (_bark, _cards, track) = build_v5_ex_cfg(sp, seed, LOD_NEAR, mut mut_sk, v6, LACY_CARD_COUNT_K, lacy_size_k_for(sp), lacy)
     let tol = p.crown_r * ANCHOR_TOL_FRAC
     let max_d = 0.0
     let stray = 0u64
@@ -1812,18 +1942,23 @@ priv fn crown_inside_view(species: u64, form: u64, p: TreeParams, u: f64, v: f64
 /// atlas alpha at the interpolated triangle UV (cutoff
 /// `COVERAGE_ALPHA_CUTOFF`). Deterministic; bare trees have no cards and
 /// return zeros.
-/// Current (v0.6) rasterized coverage probe for `(species, seed, lod)`.
+/// Current (v0.7) rasterized coverage probe for `(species, seed, lod)`.
 pub fn crown_coverage(species: u64, seed: u64, lod: u64) -> CrownCoverage {
-    crown_coverage_ex(species, seed, lod, true)
+    crown_coverage_ex(species, seed, lod, true, true)
+}
+
+/// Frozen v0.6.0 coverage probe (`build_tree_v6` recipe, no lacy near).
+pub fn crown_coverage_v6(species: u64, seed: u64, lod: u64) -> CrownCoverage {
+    crown_coverage_ex(species, seed, lod, true, false)
 }
 
 /// Frozen v0.5.1 coverage probe (`build_tree_v5` recipe, pinned by
 /// `flora_v5_measured.json`).
 pub fn crown_coverage_v5(species: u64, seed: u64, lod: u64) -> CrownCoverage {
-    crown_coverage_ex(species, seed, lod, false)
+    crown_coverage_ex(species, seed, lod, false, false)
 }
 
-priv fn crown_coverage_ex(species: u64, seed: u64, lod: u64, v6: bool) -> CrownCoverage {
+priv fn crown_coverage_ex(species: u64, seed: u64, lod: u64, v6: bool, lacy: bool) -> CrownCoverage {
     let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
     let p = tree_params(sp, seed)
     let lodn = if lod == LOD_FAR { LOD_FAR } else if lod == LOD_MID { LOD_MID } else { LOD_NEAR }
@@ -1839,7 +1974,7 @@ priv fn crown_coverage_ex(species: u64, seed: u64, lod: u64, v6: bool) -> CrownC
     }
     let form = crown_form(sp, seed)
     let w_k = crown_env_width_k(sp, form)
-    let tp = if v6 { build_tree(sp, seed, lodn) } else { build_tree_v5(sp, seed, lodn) }
+    let tp = if lacy && v6 { build_tree_v7(sp, seed, lodn) } else if v6 { build_tree_v6(sp, seed, lodn) } else { build_tree_v5(sp, seed, lodn) }
     let m = tp.cards
     let al = leaf_atlas(spec.leaf_atlas)
     let nt = m.indices.len() / 3u64
@@ -2772,20 +2907,30 @@ priv fn card_band_fracs(m: CardMesh, height: f64) -> [f64; 2] {
     [low.to_f64() / nq.to_f64(), win.to_f64() / nq.to_f64()]
 }
 
-/// Measures the v0.6 branch-visibility probes for `(species, seed)`:
+/// Measures the v0.7 branch-visibility probes for `(species, seed)` on the
+/// current recipe (`build_tree`: lacy near broadleaf/maple):
 /// `near_low_fill` vs `mid_low_fill` (open gaps / lower crown density:
 /// near should be lower than mid while `near_coverage` stays high), gap =
 /// 1 - fill, limb radii (`tree_structure` limb_end_r) and secondary counts.
 /// `SPECIES_BARE` and unknown ids follow `crown_coverage` conventions.
 pub fn branch_visibility(species: u64, seed: u64) -> BranchVisibility {
+    branch_visibility_ex(species, seed, true, true)
+}
+
+/// Frozen v0.6.0 branch-visibility probe (`build_tree_v6`, no lacy near).
+pub fn branch_visibility_v6(species: u64, seed: u64) -> BranchVisibility {
+    branch_visibility_ex(species, seed, true, false)
+}
+
+priv fn branch_visibility_ex(species: u64, seed: u64, v6: bool, lacy: bool) -> BranchVisibility {
     let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
-    let cn = crown_coverage(sp, seed, LOD_NEAR)
-    let cm = crown_coverage(sp, seed, LOD_MID)
-    let sn = tree_structure(sp, seed, LOD_NEAR)
-    let sm = tree_structure(sp, seed, LOD_MID)
+    let cn = crown_coverage_ex(sp, seed, LOD_NEAR, v6, lacy)
+    let cm = crown_coverage_ex(sp, seed, LOD_MID, v6, lacy)
+    let sn = tree_structure_ex(sp, seed, LOD_NEAR, v6, lacy)
+    let sm = tree_structure_ex(sp, seed, LOD_MID, v6, lacy)
     let p = tree_params(sp, seed)
-    let tn = build_tree(sp, seed, LOD_NEAR)
-    let tm = build_tree(sp, seed, LOD_MID)
+    let tn = if lacy && v6 { build_tree_v7(sp, seed, LOD_NEAR) } else if v6 { build_tree_v6(sp, seed, LOD_NEAR) } else { build_tree_v5(sp, seed, LOD_NEAR) }
+    let tm = if lacy && v6 { build_tree_v7(sp, seed, LOD_MID) } else if v6 { build_tree_v6(sp, seed, LOD_MID) } else { build_tree_v5(sp, seed, LOD_MID) }
     let fn_ = card_band_fracs(tn.cards, p.height)
     let fm_ = card_band_fracs(tm.cards, p.height)
     BranchVisibility {
@@ -2798,5 +2943,203 @@ pub fn branch_visibility(species: u64, seed: u64) -> BranchVisibility {
         near_bark_tris: sn.bark_tris, mid_bark_tris: sm.bark_tris,
         near_low_card_frac: fn_[0], mid_low_card_frac: fm_[0],
         near_window_card_frac: fn_[1], mid_window_card_frac: fm_[1]
+    }
+}
+
+// ---------------------------------------------------------------- crown gap probe (v0.7)
+
+/// Silhouette probe (v0.7 lacy crowns): card raster envelope coverage plus
+/// the **silhouette span-gap fraction** — of every pixel inside the row span
+/// (leftmost to rightmost opaque hit per row), the fraction that is empty
+/// sky/background. A solid loaf has a low span gap; lacy foliage lets sky
+/// through the silhouette. `envelope sky gap = 1 - coverage_mean` is the
+/// metric the v0.7 gap band (8-16 %) is defined on; `gap_mean` is the span
+/// gap reported for reference.
+@derive(Copy)
+pub struct CrownGapProbe {
+    pub species: u64
+    pub seed: u64
+    pub lod: u64
+    pub coverage_front: f64
+    pub coverage_side: f64
+    pub coverage_diag: f64
+    pub coverage_mean: f64
+    pub gap_front: f64
+    pub gap_side: f64
+    pub gap_diag: f64
+    pub gap_mean: f64
+    pub span_px: u64
+    pub card_tris: u64
+    pub bark_tris: u64
+}
+
+priv fn gap_probe_raster(sp: u64, form: u64, p: TreeParams, m: CardMesh, al: LeafAtlas, view: u64) -> [f64; 3] {
+    let gw = COVERAGE_GRID_W
+    let gh = COVERAGE_GRID_H
+    let max_y = p.height * 1.03
+    let w_k = crown_env_width_k(sp, form)
+    let half_w = p.crown_r * w_k * 1.45 + p.height * 0.06
+    let hit = Vec.with_capacity<u8>(gw * gh)
+    let i = 0u64
+    while i < gw * gh {
+        hit.push(0u8)
+        i += 1u64
+    }
+    let nt = m.indices.len() / 3u64
+    let t = 0u64
+    while t < nt {
+        let i0 = m.indices[t * 3u64].to_u64()
+        let i1 = m.indices[t * 3u64 + 1u64].to_u64()
+        let i2 = m.indices[t * 3u64 + 2u64].to_u64()
+        let p0 = coverage_vxy(m, i0, view)
+        let p1 = coverage_vxy(m, i1, view)
+        let p2 = coverage_vxy(m, i2, view)
+        let u0 = m.uvs[i0 * 2u64]
+        let v0 = m.uvs[i0 * 2u64 + 1u64]
+        let u1 = m.uvs[i1 * 2u64]
+        let v1 = m.uvs[i1 * 2u64 + 1u64]
+        let u2 = m.uvs[i2 * 2u64]
+        let v2 = m.uvs[i2 * 2u64 + 1u64]
+        let minx = std.f64.min(p0[0], std.f64.min(p1[0], p2[0]))
+        let maxx = std.f64.max(p0[0], std.f64.max(p1[0], p2[0]))
+        let miny = std.f64.min(p0[1], std.f64.min(p1[1], p2[1]))
+        let maxy = std.f64.max(p0[1], std.f64.max(p1[1], p2[1]))
+        let gx0f = (minx / half_w * 0.5 + 0.5) * gw.to_f64()
+        let gx1f = (maxx / half_w * 0.5 + 0.5) * gw.to_f64()
+        let gy0f = (1.0 - maxy / max_y) * gh.to_f64()
+        let gy1f = (1.0 - miny / max_y) * gh.to_f64()
+        let gx0 = if gx0f < 0.0 { 0i64 } else { std.f64.floor(gx0f).to_i64() }
+        let gx1 = if gx1f > gw.to_f64() { gw.to_i64() } else { std.f64.ceil(gx1f).to_i64() }
+        let gy0 = if gy0f < 0.0 { 0i64 } else { std.f64.floor(gy0f).to_i64() }
+        let gy1 = if gy1f > gh.to_f64() { gh.to_i64() } else { std.f64.ceil(gy1f).to_i64() }
+        let e1x = p1[0] - p0[0]
+        let e1y = p1[1] - p0[1]
+        let e2x = p2[0] - p0[0]
+        let e2y = p2[1] - p0[1]
+        let det = e1x * e2y - e2x * e1y
+        if det >= 1.0e-9 || det <= -1.0e-9 {
+            let gy = gy0
+            while gy < gy1 {
+                let wy = (1.0 - (gy.to_f64() + 0.5) / gh.to_f64()) * max_y
+                let gx = gx0
+                while gx < gx1 {
+                    let gidx = gy.to_u64() * gw + gx.to_u64()
+                    if hit[gidx] == 0u8 {
+                        let wx = ((gx.to_f64() + 0.5) / gw.to_f64() - 0.5) * 2.0 * half_w
+                        let rx = wx - p0[0]
+                        let ry = wy - p0[1]
+                        let a = (rx * e2y - e2x * ry) / det
+                        let b = (e1x * ry - rx * e1y) / det
+                        if a >= -0.001 && b >= -0.001 && a + b <= 1.001 {
+                            let w0 = 1.0 - a - b
+                            let su = w0 * u0.to_f64() + a * u1.to_f64() + b * u2.to_f64()
+                            let sv = w0 * v0.to_f64() + a * v1.to_f64() + b * v2.to_f64()
+                            let px = al.pixel(
+                                (clamp01_t(su) * (al.w - 1u64).to_f64()).to_u64(),
+                                (clamp01_t(sv) * (al.h - 1u64).to_f64()).to_u64()
+                            )
+                            if px[3] >= COVERAGE_ALPHA_CUTOFF {
+                                hit[gidx] = 1u8
+                            }
+                        }
+                    }
+                    gx += 1i64
+                }
+                gy += 1i64
+            }
+        }
+        t += 1u64
+    }
+    let mut_sil = 0u64
+    let mut_sil_hit = 0u64
+    let mut_span = 0u64
+    let mut_hits = 0u64
+    let gy2 = 0u64
+    while gy2 < gh {
+        let wy = (1.0 - (gy2.to_f64() + 0.5) / gh.to_f64()) * max_y
+        let mut_left = gw.to_i64()
+        let mut_right = -1i64
+        let gx2 = 0u64
+        while gx2 < gw {
+            let wx = ((gx2.to_f64() + 0.5) / gw.to_f64() - 0.5) * 2.0 * half_w
+            let gidx = gy2 * gw + gx2
+            let gxi = gx2.to_i64()
+            if hit[gidx] == 1u8 {
+                if gxi < mut_left { mut_left = gxi }
+                if gxi > mut_right { mut_right = gxi }
+            }
+            if crown_inside_view(sp, form, p, wx, wy, view) {
+                mut_sil += 1u64
+                if hit[gidx] == 1u8 { mut_sil_hit += 1u64 }
+            }
+            gx2 += 1u64
+        }
+        if mut_right >= mut_left {
+            mut_span += (mut_right - mut_left + 1i64).to_u64()
+            let gx3 = mut_left
+            while gx3 <= mut_right {
+                if hit[gy2 * gw + gx3.to_u64()] == 1u8 { mut_hits += 1u64 }
+                gx3 += 1i64
+            }
+        }
+        gy2 += 1u64
+    }
+    let cov = if mut_sil > 0u64 { mut_sil_hit.to_f64() / mut_sil.to_f64() } else { 0.0 }
+    let gap = if mut_span > 0u64 { 1.0 - mut_hits.to_f64() / mut_span.to_f64() } else { 0.0 }
+    [cov, gap, mut_span.to_f64()]
+}
+
+/// Current (v0.7) silhouette gap probe for `(species, seed, lod)`.
+pub fn crown_gap_probe(species: u64, seed: u64, lod: u64) -> CrownGapProbe {
+    crown_gap_probe_ex(species, seed, lod, true)
+}
+
+/// Frozen v0.6.0 silhouette gap probe (`build_tree_v6`, no lacy near).
+pub fn crown_gap_probe_v6(species: u64, seed: u64, lod: u64) -> CrownGapProbe {
+    crown_gap_probe_ex(species, seed, lod, false)
+}
+
+/// Recipe-configurable silhouette gap probe (spike 0d sweep helper):
+/// `count_pct` / `size_pct` multipliers as in `build_tree_lacy`; 100/100 with
+/// `lacy_on = false` reproduces the v0.6 recipe.
+pub fn crown_gap_probe_cfg(species: u64, seed: u64, lod: u64, count_pct: u64, size_pct: u64, lacy_on: bool) -> CrownGapProbe {
+    let ck = if count_pct < 10u64 { 1.0 } else { count_pct.to_f64() / 100.0 }
+    let sk = if size_pct < 10u64 { 1.0 } else { size_pct.to_f64() / 100.0 }
+    crown_gap_probe_recipe(species, seed, lod, ck, sk, lacy_on)
+}
+
+priv fn crown_gap_probe_ex(species: u64, seed: u64, lod: u64, lacy: bool) -> CrownGapProbe {
+    let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
+    crown_gap_probe_recipe(species, seed, lod, LACY_CARD_COUNT_K, lacy_size_k_for(sp), lacy)
+}
+
+priv fn crown_gap_probe_recipe(species: u64, seed: u64, lod: u64, count_k: f64, size_k: f64, lacy: bool) -> CrownGapProbe {
+    let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
+    let p = tree_params(sp, seed)
+    let lodn = if lod == LOD_FAR { LOD_FAR } else if lod == LOD_MID { LOD_MID } else { LOD_NEAR }
+    let form = crown_form(sp, seed)
+    let spec = textures_for(sp)
+    if spec.card_shades == 0u64 {
+        return CrownGapProbe {
+            species: sp, seed: seed, lod: lodn,
+            coverage_front: 0.0, coverage_side: 0.0, coverage_diag: 0.0, coverage_mean: 0.0,
+            gap_front: 0.0, gap_side: 0.0, gap_diag: 0.0, gap_mean: 0.0,
+            span_px: 0u64, card_tris: 0u64, bark_tris: 0u64
+        }
+    }
+    let mut_sk = skel_new()
+    let (bark, cards, _track) = build_v5_ex_cfg(sp, seed, lodn, mut mut_sk, true, count_k, size_k, lacy)
+    let al = leaf_atlas(spec.leaf_atlas)
+    let f = gap_probe_raster(sp, form, p, cards, al, 0u64)
+    let s = gap_probe_raster(sp, form, p, cards, al, 1u64)
+    let d = gap_probe_raster(sp, form, p, cards, al, 2u64)
+    CrownGapProbe {
+        species: sp, seed: seed, lod: lodn,
+        coverage_front: f[0], coverage_side: s[0], coverage_diag: d[0],
+        coverage_mean: (f[0] + s[0] + d[0]) / 3.0,
+        gap_front: f[1], gap_side: s[1], gap_diag: d[1],
+        gap_mean: (f[1] + s[1] + d[1]) / 3.0,
+        span_px: f[2].to_u64(),
+        card_tris: card_mesh_tris(cards), bark_tris: mesh_tris(bark)
     }
 }

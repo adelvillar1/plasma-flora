@@ -1,0 +1,145 @@
+/// Density-aware species mixture (v0.7.0): a pure table/prior resolver that
+/// turns a vegetation density-grid cell into a weighted tree species list.
+/// Class codes are the Wave 11 density-grid `dominant_class` codes:
+///
+/// | code | constant            | meaning                              | mix                                   |
+/// | ---- | ------------------- | ------------------------------------ | ------------------------------------- |
+/// | 0    | `VEG_CLASS_NONE`    | no vegetation                        | empty (no trees, no clumps)           |
+/// | 1    | `VEG_CLASS_GRASS`   | grass / lawn / meadow                | empty — clumps only (`clump_density_for`) |
+/// | 2    | `VEG_CLASS_SCRUB`   | scrub / shrub / hedge                | shrub (dominant) + columnar (small)   |
+/// | 3    | `VEG_CLASS_TREE`    | tree cover / woodland / park canopy  | broadleaf + maple + conifer + pine    |
+/// | 4    | `VEG_CLASS_BUILT`   | built / road / hardscape             | empty                                 |
+/// | 5    | `VEG_CLASS_WATER`   | water                                | empty                                 |
+///
+/// The app / `terrain` density adapter maps its own `dominant_class` enum to
+/// these 0..5 codes before calling `species_mix_for`. Weights are deterministic
+/// priors (not ecological survey data): base mix jittered ±20 % per species by
+/// `seed` and normalised so the returned weights sum to 1.0 exactly. For a
+/// grass cell the caller places blade clumps only (`clump_density_for` gives
+/// the density multiplier; `trees_for_cell` gives 0 trees since the mix is
+/// empty).
+namespace flora
+
+/// Dominant vegetation class codes (Wave 11 density grid): 0..5.
+pub const VEG_CLASS_NONE: u64 = 0u64
+pub const VEG_CLASS_GRASS: u64 = 1u64
+pub const VEG_CLASS_SCRUB: u64 = 2u64
+pub const VEG_CLASS_TREE: u64 = 3u64
+pub const VEG_CLASS_BUILT: u64 = 4u64
+pub const VEG_CLASS_WATER: u64 = 5u64
+pub const VEG_CLASS_COUNT: u64 = 6u64
+
+/// Minimum `trees_per_ha` for a tree-class cell to return a species mix.
+pub const TREE_MIX_MIN_TREES_PER_HA: f64 = 1.0
+/// Minimum `veg_fraction` for any vegetation mix / clump density.
+pub const VEG_MIX_MIN_FRACTION: f64 = 0.05
+
+/// One weighted tree species in a density-cell mixture.
+@derive(Copy)
+pub struct SpeciesWeight {
+    pub species: u64
+    pub weight: f64
+}
+
+priv fn mix_finite(x: f64) -> bool {
+    x == x && std.f64.abs(x) <= 1.0e30
+}
+
+priv fn mix_clamp01(x: f64) -> f64 {
+    if !mix_finite(x) || x <= 0.0 { 0.0 } else if x >= 1.0 { 1.0 } else { x }
+}
+
+/// True for the classes that place trees (tree + scrub); grass is clumps only.
+pub fn veg_class_has_trees(dominant_class: u64) -> bool {
+    dominant_class == VEG_CLASS_TREE || dominant_class == VEG_CLASS_SCRUB
+}
+
+/// Deterministic weighted tree-species mixture for a density-grid cell.
+///
+/// - `dominant_class`: one of `VEG_CLASS_*` (0..5; unknown codes → empty).
+/// - `veg_fraction`: fraction of vegetation cover in the cell (`[0, 1]`,
+///   clamped; NaN → 0). Cells below `VEG_MIX_MIN_FRACTION = 0.05` return `[]`.
+/// - `trees_per_ha`: cell tree density; a tree-class cell needs at least
+///   `TREE_MIX_MIN_TREES_PER_HA = 1.0` trees/ha (NaN/negative → 0).
+/// - `seed`: cell seed; jitters each prior by ±20 % deterministically.
+///
+/// Returns `Vec<SpeciesWeight>` (Copy items) in fixed species order:
+/// - `VEG_CLASS_TREE` → broadleaf (0), maple (4), conifer (1), pine (5)
+///   with priors 0.44 / 0.24 / 0.21 / 0.11, jittered and normalised;
+/// - `VEG_CLASS_SCRUB` → shrub (2) primary + columnar (3) small
+///   (priors 0.82 / 0.18, jittered and normalised) — ignores `trees_per_ha`;
+/// - `VEG_CLASS_GRASS` / `NONE` / `BUILT` / `WATER` → empty (grass cells get
+///   blade clumps only via `clump_density_for`, never trees).
+///
+/// Weights sum to 1.0 exactly (last weight absorbs rounding) whenever the
+/// list is non-empty.
+pub fn species_mix_for(dominant_class: u64, veg_fraction: f64, trees_per_ha: f64, seed: u64) -> Vec<SpeciesWeight> {
+    let out = Vec.with_capacity<SpeciesWeight>(4u64)
+    let vf = mix_clamp01(veg_fraction)
+    if vf < VEG_MIX_MIN_FRACTION { return out }
+    let tph = if !mix_finite(trees_per_ha) || trees_per_ha < 0.0 { 0.0 } else { trees_per_ha }
+    if dominant_class == VEG_CLASS_TREE {
+        if tph < TREE_MIX_MIN_TREES_PER_HA { return out }
+        let base: [f64; 4] = [0.44, 0.24, 0.21, 0.11]
+        let sps: [u64; 4] = [SPECIES_BROADLEAF, SPECIES_MAPLE, SPECIES_CONIFER, SPECIES_PINE]
+        push_norm4(mut out, base, sps, seed, 0x5EEC1E5u64)
+    } else if dominant_class == VEG_CLASS_SCRUB {
+        let base: [f64; 2] = [0.82, 0.18]
+        let sps: [u64; 2] = [SPECIES_SHRUB, SPECIES_COLUMNAR]
+        let w0 = base[0] * (0.80 + 0.40 * hash_unit(seed, sps[0], 0x5C2B00u64))
+        let w1 = base[1] * (0.80 + 0.40 * hash_unit(seed, sps[1], 0x5C2B00u64))
+        let tot = w0 + w1
+        if tot > 1.0e-12 {
+            let n0 = w0 / tot
+            out.push(SpeciesWeight { species: sps[0], weight: n0 })
+            out.push(SpeciesWeight { species: sps[1], weight: 1.0 - n0 })
+        }
+    }
+    out
+}
+
+priv fn push_norm4(
+    mut out: Vec<SpeciesWeight>, base: [f64; 4], sps: [u64; 4], seed: u64, tag: u64
+) -> () {
+    let w0 = base[0] * (0.80 + 0.40 * hash_unit(seed, sps[0], tag))
+    let w1 = base[1] * (0.80 + 0.40 * hash_unit(seed, sps[1], tag))
+    let w2 = base[2] * (0.80 + 0.40 * hash_unit(seed, sps[2], tag))
+    let w3 = base[3] * (0.80 + 0.40 * hash_unit(seed, sps[3], tag))
+    let tot = w0 + w1 + w2 + w3
+    if tot <= 1.0e-12 { return }
+    let n0 = w0 / tot
+    let n1 = w1 / tot
+    let n2 = w2 / tot
+    out.push(SpeciesWeight { species: sps[0], weight: n0 })
+    out.push(SpeciesWeight { species: sps[1], weight: n1 })
+    out.push(SpeciesWeight { species: sps[2], weight: n2 })
+    out.push(SpeciesWeight { species: sps[3], weight: 1.0 - n0 - n1 - n2 })
+}
+
+/// Deterministic tree count for a cell of `area_m2` at `trees_per_ha`:
+/// `round(trees_per_ha * area_m2 / 10000)` clamped to `cap` (`0` for
+/// non-positive/NaN inputs or `cap == 0`; overflow-safe for huge values).
+pub fn trees_for_cell(trees_per_ha: f64, area_m2: f64, cap: u64) -> u64 {
+    if cap == 0u64 { return 0u64 }
+    if !mix_finite(trees_per_ha) || !mix_finite(area_m2) || trees_per_ha <= 0.0 || area_m2 <= 0.0 { return 0u64 }
+    let raw = trees_per_ha * area_m2 / 10000.0
+    if !mix_finite(raw) || raw >= cap.to_f64() { return cap }
+    let n = std.f64.floor(raw + 0.5)
+    if n <= 0.0 { 0u64 } else { n.to_u64() }
+}
+
+/// Density multiplier for ground-cover blade clumps in a density-grid cell:
+/// grass cells carry the densest ground cover (0.85), scrub 0.45, tree 0.30
+/// (understory), none/built/water 0. Multiplied by `veg_fraction` and clamped
+/// to `[0, 1]`; pass to `ground_cover_batch_blades(..., density, ...)` or
+/// `ground_cover_batch_clump`. NaN inputs → 0.
+pub fn clump_density_for(dominant_class: u64, veg_fraction: f64) -> f64 {
+    let vf = mix_clamp01(veg_fraction)
+    if vf <= 0.0 { return 0.0 }
+    let k = if dominant_class == VEG_CLASS_GRASS { 0.85 }
+        else if dominant_class == VEG_CLASS_SCRUB { 0.45 }
+        else if dominant_class == VEG_CLASS_TREE { 0.30 }
+        else { 0.0 }
+    let d = k * vf
+    if d < 0.0 { 0.0 } else if d > 1.0 { 1.0 } else { d }
+}

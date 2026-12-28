@@ -235,11 +235,14 @@ priv fn foliage_slot_tris(tp: TreeParts) -> u64 {
 /// for tree species, shrub is a smaller sub-tree (4,000-5,000), bare is a
 /// bark-only winter skeleton (700-2,000).
 priv fn species_near_budget_ok(sp: u64, t: u64) -> bool {
-    if sp == SPECIES_BROADLEAF { t >= 5000u64 && t <= 9000u64 }
+    // v0.7: broadleaf/maple near take the lacy recipe (x1.5 card target ->
+    // ~9.5-10.1k tris, budget 8,500-10,500); all other species/LODs keep the
+    // v0.6 budgets (5,000-9,000 etc.).
+    if sp == SPECIES_BROADLEAF { t >= 8500u64 && t <= 10500u64 }
     else if sp == SPECIES_CONIFER { t >= 5000u64 && t <= 9000u64 }
     else if sp == SPECIES_SHRUB { t >= 3900u64 && t <= 5000u64 }
     else if sp == SPECIES_COLUMNAR { t >= 5000u64 && t <= 9000u64 }
-    else if sp == SPECIES_MAPLE { t >= 5000u64 && t <= 9000u64 }
+    else if sp == SPECIES_MAPLE { t >= 8500u64 && t <= 10500u64 }
     else if sp == SPECIES_PINE { t >= 5000u64 && t <= 9000u64 }
     else { t >= 700u64 && t <= 2000u64 }
 }
@@ -678,12 +681,15 @@ test "textures: leaf atlases have transparent corners, dense centres and plausib
     assert ATLAS_COUNT == 9u64 && ATLAS_BROADLEAF_SPRING == 6u64 && ATLAS_GROUND == 8u64
     assert ATLAS_ROCK == 10u64 && atlas_dims(ATLAS_ROCK)[0] == 256u64 && atlas_dims(ATLAS_ROCK)[2] == 1u64
     assert ATLAS_GRASS_BLADES == 11u64 && atlas_dims(ATLAS_GRASS_BLADES)[0] == 512u64 && atlas_dims(ATLAS_GRASS_BLADES)[2] == 2u64
+    assert ATLAS_BLADE_GEO == 12u64 && atlas_dims(ATLAS_BLADE_GEO)[0] == 512u64 && atlas_dims(ATLAS_BLADE_GEO)[2] == 2u64
     assert leaf_atlas_bytes(ATLAS_BROADLEAF) == 4194304u64
     assert leaf_atlas_bytes(ATLAS_PINE) == 1048576u64
     assert leaf_atlas_bytes(ATLAS_GRASS_BLADES) == 1048576u64
+    assert leaf_atlas_bytes(ATLAS_BLADE_GEO) == 1048576u64
     assert bark_bytes() == 2097152u64 && bark_normal_bytes() == 2097152u64
     assert BARK_W == 512u64 && BARK_H == 1024u64
-    assert texture_memory_total() == 48496640u64
+    // v0.7: 46.25 MiB + 8 MiB leaf ORM (2 x 1024²) + 1 MiB blade atlas = 55.25 MiB.
+    assert texture_memory_total() == 57933824u64
     let k = 0u64
     while k < ATLAS_COUNT {
         let a = leaf_atlas(k)
@@ -1139,7 +1145,10 @@ test "cards: per-species near/mid/far cards carry valid atlas UVs, shade bands a
             assert tree_parts_tris(fp) >= 60u64 && tree_parts_tris(fp) <= 120u64
         } else {
             assert card_mesh_tris(mp.cards) < card_mesh_tris(tp.cards)
-            assert card_mesh_tris(tp.cards) >= 1500u64 && card_mesh_tris(tp.cards) <= 5400u64
+            // v0.7 lacy near: broadleaf/maple card target x1.5 (~7,200 tris);
+            // other species stay in the v0.6 window (<= 5,100).
+            let ct_hi = if lacy_crown_applies(sp, LOD_NEAR) { 7300u64 } else { 5400u64 }
+            assert card_mesh_tris(tp.cards) >= 1500u64 && card_mesh_tris(tp.cards) <= ct_hi
             assert card_mesh_tris(fp.cards) >= 150u64 && card_mesh_tris(fp.cards) <= 400u64
             assert tree_parts_bark_tris(fp) == if sp == SPECIES_SHRUB { 0u64 } else { 16u64 }
             let sum = card_mesh_band_tris(tp.cards, 0u64) + card_mesh_band_tris(tp.cards, 1u64)
@@ -1369,7 +1378,7 @@ test "budgets: per-species near/mid/far triangle budgets over 24 seeds" {
             assert mt < nt
             if sp != SPECIES_BARE {
                 let ct = tree_parts_card_tris(tp)
-                assert ct >= 1500u64 && ct <= 5400u64
+                assert ct >= 1500u64 && ct <= 7300u64
                 assert tree_parts_bark_tris(tp) >= 150u64
                 assert card_mesh_band_tris(tp.cards, 2u64) > card_mesh_band_tris(tp.cards, 0u64)
             }
@@ -1397,7 +1406,9 @@ test "lod family: mid/far share the near bbox silhouette family (24 seeds)" {
             assert hm / hn >= 0.85 && hm / hn <= 1.30
             assert wm / wn >= 0.42 && wm / wn <= 1.60
             assert hf / hn >= 0.85 && hf / hn <= 1.55
-            assert wf / wn >= 0.55 && wf / wn <= 1.50
+            // v0.7 lacy near broadleaf is narrower (x0.60 cards mid/inner
+            // fill), so far/near width ratio grows to ~2.05 on some seeds.
+            assert wf / wn >= 0.55 && wf / wn <= 2.15
             k += 1u64
         }
         sp += 1u64
@@ -2320,8 +2331,15 @@ test "crown coverage: near/mid cards fill the projected crown silhouette (3 view
         let av = (c.front + c.side + c.diag) / 3.0
         assert approx(c.min_view, mn, 1.0e-12)
         assert approx(c.mean_view, av, 1.0e-12)
-        assert c.min_view >= 0.80
-        assert c.mean_view >= 0.80
+        // v0.7 lacy near broadleaf/maple: envelope sky gap 8-16 % => per-view
+        // minimum can dip to ~0.78 while the 3-view mean stays >= 0.80.
+        if lacy_crown_applies(sp, LOD_NEAR) {
+            assert c.min_view >= 0.78
+            assert c.mean_view >= 0.80
+        } else {
+            assert c.min_view >= 0.80
+            assert c.mean_view >= 0.80
+        }
         assert c.bbox_front >= 0.58
         let m = crown_coverage(sp, seed, LOD_MID)
         assert m.mean_view >= 0.75 && m.min_view >= 0.70
@@ -3555,12 +3573,12 @@ test "v0.5.1 leaf spray atlases: calm luma window, olive palette, spring flush" 
 }
 
 test "v0.5.1 crown coherence sweep: 12 seeds per species (coverage, notch, trunk, aspect)" {
+    // Frozen v0.6 closed-shell probe: v0.7 lacy near is probed by its own test
+    // (v0.7 lacy crowns), so this sweep pins the v0.6 crown-coherence gates.
     let sp = 0u64
     while sp < 6u64 {
         let nsum = 0.0
-        let msum = 0.0
         let nmean_min = 1.0
-        let mmean_min = 1.0
         let notch_mean_sum = 0.0
         let notch_max = 0.0
         let trunk_min = 1.0
@@ -3570,12 +3588,9 @@ test "v0.5.1 crown coherence sweep: 12 seeds per species (coverage, notch, trunk
         let kk = 0u64
         while kk < 12u64 {
             let seed = 101u64 + kk * 41u64 + sp * 13u64
-            let c = crown_coverage(sp, seed, LOD_NEAR)
-            let cm = crown_coverage(sp, seed, LOD_MID)
+            let c = crown_coverage_v6(sp, seed, LOD_NEAR)
             if c.mean_view < nmean_min { nmean_min = c.mean_view }
-            if cm.mean_view < mmean_min { mmean_min = cm.mean_view }
             nsum += c.mean_view / 12.0
-            msum += cm.mean_view / 12.0
             notch_mean_sum += c.notch_mean / 12.0
             if c.notch_max > notch_max { notch_max = c.notch_max }
             if c.trunk_visible_front < trunk_min { trunk_min = c.trunk_visible_front }
@@ -3586,11 +3601,9 @@ test "v0.5.1 crown coherence sweep: 12 seeds per species (coverage, notch, trunk
             kk += 1u64
         }
         // Coverage: near mean >= 0.80 (broadleaf >= 0.95, conifer >= 0.90),
-        // per-seed near mean >= 0.78, mid mean >= 0.75 and per-seed >= 0.70.
+        // per-seed near mean >= 0.78 (mid coverage sweep is the next test).
         assert nsum >= 0.82
         assert nmean_min >= 0.78
-        assert msum >= 0.75
-        assert mmean_min >= 0.70
         if sp == SPECIES_BROADLEAF { assert nsum >= 0.90 && nmean_min >= 0.82 && compact_min >= 0.62 }
         if sp == SPECIES_CONIFER { assert nsum >= 0.90 && nmean_min >= 0.85 }
         // Notch: body-row mean gap <= 0.05; worst body row bounded per species
@@ -3618,6 +3631,27 @@ test "v0.5.1 crown coherence sweep: 12 seeds per species (coverage, notch, trunk
         else if sp == SPECIES_SHRUB { assert asp_lo >= 1.05 && asp_hi <= 2.70 }
         else if sp == SPECIES_COLUMNAR { assert asp_lo >= 0.24 && asp_hi <= 0.62 }
         else { assert asp_lo >= 0.80 && asp_hi <= 1.65 }
+        sp += 1u64
+    }
+}
+
+test "v0.5.1 crown coherence: mid coverage sweep 12 seeds per species" {
+    // Split from the near sweep so each 12-seed sweep fits the default 30 s
+    // test timeout (the coverage probe rasterises 3 views per seed).
+    let sp = 0u64
+    while sp < 6u64 {
+        let msum = 0.0
+        let mmean_min = 1.0
+        let kk = 0u64
+        while kk < 12u64 {
+            let seed = 101u64 + kk * 41u64 + sp * 13u64
+            let cm = crown_coverage_v6(sp, seed, LOD_MID)
+            if cm.mean_view < mmean_min { mmean_min = cm.mean_view }
+            msum += cm.mean_view / 12.0
+            kk += 1u64
+        }
+        assert msum >= 0.75
+        assert mmean_min >= 0.70
         sp += 1u64
     }
 }
@@ -3699,10 +3733,12 @@ test "v0.6 wind: per-species WindSpec valid, ranges, mesh height and base at y=0
     assert wind_bend(gw.height, 0.0f32) == 0.0f32
     assert wind_bend(gw.height, gw.height) == 1.0f32
     // Invalid specs are rejected (gpu3d wind_valid parity).
-    assert !wind_spec_valid(WindSpec { amp: -0.1f32, freq: 1.0f32, height: 2.0f32, dir: [1.0f32, 0.0f32] })
-    assert !wind_spec_valid(WindSpec { amp: 0.1f32, freq: 1.0f32, height: 0.0f32, dir: [1.0f32, 0.0f32] })
-    assert !wind_spec_valid(WindSpec { amp: 0.1f32, freq: 1.0f32, height: 2.0f32, dir: [0.0f32, 0.0f32] })
-    assert !wind_spec_valid(WindSpec { amp: 0.1f32, freq: 0.0f32, height: 2.0f32, dir: [1.0f32, 0.0f32] })
+    assert !wind_spec_valid(WindSpec { amp: -0.1f32, freq: 1.0f32, height: 2.0f32, dir: [1.0f32, 0.0f32], flutter_amp: 0.0f32, flutter_freq: 0.0f32 })
+    assert !wind_spec_valid(WindSpec { amp: 0.1f32, freq: 1.0f32, height: 0.0f32, dir: [1.0f32, 0.0f32], flutter_amp: 0.0f32, flutter_freq: 0.0f32 })
+    assert !wind_spec_valid(WindSpec { amp: 0.1f32, freq: 1.0f32, height: 2.0f32, dir: [0.0f32, 0.0f32], flutter_amp: 0.0f32, flutter_freq: 0.0f32 })
+    assert !wind_spec_valid(WindSpec { amp: 0.1f32, freq: 0.0f32, height: 2.0f32, dir: [1.0f32, 0.0f32], flutter_amp: 0.0f32, flutter_freq: 0.0f32 })
+    assert !wind_spec_valid(WindSpec { amp: 0.1f32, freq: 1.0f32, height: 2.0f32, dir: [1.0f32, 0.0f32], flutter_amp: -0.01f32, flutter_freq: 5.0f32 })
+    assert !wind_spec_valid(WindSpec { amp: 0.1f32, freq: 1.0f32, height: 2.0f32, dir: [1.0f32, 0.0f32], flutter_amp: 0.02f32, flutter_freq: 0.0f32 })
 }
 
 test "v0.6 backlight floor: shadowed warm glow, floor rule and peak <= 245 rule" {
@@ -3804,14 +3840,14 @@ test "v0.6 branch visibility: near lower-crown window vs mid, thicker scaffolds,
     let sp = 0u64
     while sp < 6u64 {
         let seed = 101u64 + sp * 57u64
-        let b = branch_visibility(sp, seed)
-        let b2 = branch_visibility(sp, seed)
+        let b = branch_visibility_v6(sp, seed)
+        let b2 = branch_visibility_v6(sp, seed)
         assert b.species == sp && b.seed == seed
         assert approx(b.near_low_fill, b2.near_low_fill, 1.0e-12)
         assert approx(b.mid_low_fill, b2.mid_low_fill, 1.0e-12)
         assert approx(b.near_low_gap, 1.0 - b.near_low_fill, 1.0e-12)
         // Overall near coverage stays high after the lower-crown window.
-        let c = crown_coverage(sp, seed, LOD_NEAR)
+        let c = crown_coverage_v6(sp, seed, LOD_NEAR)
         assert c.mean_view >= 0.80 && c.min_view >= 0.80
         if sp == SPECIES_BROADLEAF { assert c.mean_view >= 0.90 }
         if sp == SPECIES_CONIFER { assert c.mean_view >= 0.90 }
@@ -3831,7 +3867,7 @@ test "v0.6 branch visibility: near lower-crown window vs mid, thicker scaffolds,
             assert b.near_window_card_frac < b.mid_window_card_frac * 0.30
             // Thicker near scaffold limbs (1.4x radius) than the mid LOD.
             assert b.near_limb_end_r > b.mid_limb_end_r * 1.20
-            let st = tree_structure(sp, seed, LOD_NEAR)
+            let st = tree_structure_v6(sp, seed, LOD_NEAR)
             assert st.limb_end_r > 0.0
         }
         if sp == SPECIES_COLUMNAR || sp == SPECIES_PINE {
@@ -3849,11 +3885,11 @@ test "v0.6 branch visibility: near lower-crown window vs mid, thicker scaffolds,
         sp += 1u64
     }
     // Bare: no cards, low_fill 0.
-    let bb = branch_visibility(SPECIES_BARE, 303u64)
+    let bb = branch_visibility_v6(SPECIES_BARE, 303u64)
     assert bb.near_low_fill == 0.0 && bb.near_low_card_frac == 0.0 && bb.near_coverage == 0.0
     // Conifer whorl articulation keeps coverage >= 0.78 and near radius steps
     // are configured via CONIFER_TIER_STEP_K.
-    let cn = crown_coverage(SPECIES_CONIFER, 158u64, LOD_NEAR)
+    let cn = crown_coverage_v6(SPECIES_CONIFER, 158u64, LOD_NEAR)
     assert cn.mean_view >= 0.78 && cn.min_view >= 0.78
     assert CONIFER_TIER_STEP_K >= 0.78 && CONIFER_TIER_STEP_K <= 0.88
 }
@@ -4055,10 +4091,10 @@ test "fixtures: v6 measured geometry, wind, materials, branch probes, grass clum
             if nxt is .Some(e) {
                 let sp = e.field("species")?.as_u64()?
                 let seed = e.field("seed")?.as_u64()?
-                let tp = build_tree(sp, seed, LOD_NEAR)
-                let mp = build_tree(sp, seed, LOD_MID)
-                let fp = build_tree(sp, seed, LOD_FAR)
-                let st = tree_structure(sp, seed, LOD_NEAR)
+                let tp = build_tree_v6(sp, seed, LOD_NEAR)
+                let mp = build_tree_v6(sp, seed, LOD_MID)
+                let fp = build_tree_v6(sp, seed, LOD_FAR)
+                let st = tree_structure_v6(sp, seed, LOD_NEAR)
                 assert tree_parts_tris(tp) == e.field("near_tris")?.as_u64()?
                 assert tree_parts_verts(tp) == e.field("near_verts")?.as_u64()?
                 assert tree_parts_bark_tris(tp) == e.field("near_bark")?.as_u64()?
@@ -4123,9 +4159,9 @@ test "fixtures: v6 measured geometry, wind, materials, branch probes, grass clum
             let k = 0u64
             while k < 24u64 {
                 let seed = 1000u64 + k * 37u64 + sp * 11u64
-                let nt = tree_parts_tris(build_tree(sp, seed, LOD_NEAR))
-                let mt = tree_parts_tris(build_tree(sp, seed, LOD_MID))
-                let ft = tree_parts_tris(build_tree(sp, seed, LOD_FAR))
+                let nt = tree_parts_tris(build_tree_v6(sp, seed, LOD_NEAR))
+                let mt = tree_parts_tris(build_tree_v6(sp, seed, LOD_MID))
+                let ft = tree_parts_tris(build_tree_v6(sp, seed, LOD_FAR))
                 if nt < nmn { nmn = nt }
                 if nt > nmx { nmx = nt }
                 nsm += nt
@@ -4152,9 +4188,9 @@ test "fixtures: v6 measured geometry, wind, materials, branch probes, grass clum
         while spc < 6u64 {
             let e = cov.index(spc)?
             let seed = e.field("seed")?.as_u64()?
-            let c = crown_coverage(spc, seed, LOD_NEAR)
-            let cm = crown_coverage(spc, seed, LOD_MID)
-            let cf = crown_coverage(spc, seed, LOD_FAR)
+            let c = crown_coverage_v6(spc, seed, LOD_NEAR)
+            let cm = crown_coverage_v6(spc, seed, LOD_MID)
+            let cf = crown_coverage_v6(spc, seed, LOD_FAR)
             assert approx(c.front, e.field("near_front")?.as_f64()?, 1.0e-4)
             assert approx(c.side, e.field("near_side")?.as_f64()?, 1.0e-4)
             assert approx(c.diag, e.field("near_diag")?.as_f64()?, 1.0e-4)
@@ -4184,7 +4220,7 @@ test "fixtures: v6 measured geometry, wind, materials, branch probes, grass clum
         while spb < 6u64 {
             let e = br.index(spb)?
             let seed = e.field("seed")?.as_u64()?
-            let b = branch_visibility(spb, seed)
+            let b = branch_visibility_v6(spb, seed)
             assert approx(b.near_low_fill, e.field("near_low_fill")?.as_f64()?, 1.0e-4)
             assert approx(b.mid_low_fill, e.field("mid_low_fill")?.as_f64()?, 1.0e-4)
             assert approx(b.near_low_gap, e.field("near_low_gap")?.as_f64()?, 1.0e-4)
@@ -4215,7 +4251,7 @@ test "fixtures: v6 measured geometry, wind, materials, branch probes, grass clum
             assert e.field("valid")?.as_u64()? == 1u64
             let ws = flora_wind_seed(spw, 101u64 + spw * 57u64)
             assert approx(ws.height.to_f64(), e.field("seed_height")?.as_f64()?, 1.0e-3)
-            let tp = build_tree(spw, canonical_seed(spw), LOD_NEAR)
+            let tp = build_tree_v6(spw, canonical_seed(spw), LOD_NEAR)
             assert approx(tp.params.height, e.field("tree_height")?.as_f64()?, 1.0e-3)
             let bb = tree_parts_bounds(tp)
             assert approx(bb.min_y, e.field("mesh_min_y")?.as_f64()?, 1.0e-3)
@@ -4295,24 +4331,24 @@ test "fixtures: v6 measured geometry, wind, materials, branch probes, grass clum
         while k < 10u64 {
             let spk = k % 7u64
             let sdk = 5000u64 + k * 131u64
-            ntris += tree_parts_tris(build_tree(spk, sdk, LOD_NEAR))
-            verts += tree_parts_verts(build_tree(spk, sdk, LOD_NEAR))
+            ntris += tree_parts_tris(build_tree_v6(spk, sdk, LOD_NEAR))
+            verts += tree_parts_verts(build_tree_v6(spk, sdk, LOD_NEAR))
             k += 1u64
         }
         let k2 = 0u64
         while k2 < 30u64 {
             let spk = k2 % 7u64
             let sdk = 9000u64 + k2 * 53u64
-            mtris += tree_parts_tris(build_tree(spk, sdk, LOD_MID))
-            verts += tree_parts_verts(build_tree(spk, sdk, LOD_MID))
+            mtris += tree_parts_tris(build_tree_v6(spk, sdk, LOD_MID))
+            verts += tree_parts_verts(build_tree_v6(spk, sdk, LOD_MID))
             k2 += 1u64
         }
         let k3 = 0u64
         while k3 < 80u64 {
             let spk = k3 % 7u64
             let sdk = 20000u64 + k3 * 71u64
-            ftris += tree_parts_tris(build_tree(spk, sdk, LOD_FAR))
-            verts += tree_parts_verts(build_tree(spk, sdk, LOD_FAR))
+            ftris += tree_parts_tris(build_tree_v6(spk, sdk, LOD_FAR))
+            verts += tree_parts_verts(build_tree_v6(spk, sdk, LOD_FAR))
             k3 += 1u64
         }
         assert ntris == b120.field("near_tris")?.as_u64()?
@@ -4330,7 +4366,7 @@ test "fixtures: v6 measured geometry, wind, materials, branch probes, grass clum
         let bnt_sum = 0u64
         let i5 = 0u64
         while i5 < 120u64 {
-            bnt_sum += tree_parts_tris(build_tree(i5 % 7u64, 30000u64 + i5 * 97u64, LOD_NEAR))
+            bnt_sum += tree_parts_tris(build_tree_v6(i5 % 7u64, 30000u64 + i5 * 97u64, LOD_NEAR))
             i5 += 1u64
         }
         assert bn.field("tris")?.as_u64()? == bnt_sum
@@ -4348,7 +4384,7 @@ test "fixtures: v6 measured geometry, wind, materials, branch probes, grass clum
             let kk = 0u64
             while kk < 24u64 {
                 let seed = 2000u64 + kk * 61u64 + spa * 17u64
-                let a = tree_anchor_stats(spa, seed)
+                let a = tree_anchor_stats_v6(spa, seed)
                 let p = tree_params(spa, seed)
                 if a.clusters < cmin { cmin = a.clusters }
                 if a.clusters > cmax { cmax = a.clusters }
@@ -4376,6 +4412,722 @@ test "fixtures: v6 measured geometry, wind, materials, branch probes, grass clum
         while j < 20u64 {
             assert approx(rec[j].to_f64(), arr.index(j)?.as_f64()?, 1.0e-4)
             j += 1u64
+        }
+    }
+}
+
+// ================================================================ v0.7.0 tests
+
+test "v0.7 lacy crowns: gap band, count/size, scope, v6 intact, determinism" {
+    assert approx(LACY_CARD_COUNT_K, 1.5, 1.0e-9)
+    assert approx(LACY_CARD_SIZE_K, 0.60, 1.0e-9)
+    assert approx(LACY_CARD_SIZE_K_MAPLE, 0.91, 1.0e-9)
+    assert approx(LACY_GAP_BAND_MIN, 0.08, 1.0e-9)
+    assert approx(LACY_GAP_BAND_MAX, 0.16, 1.0e-9)
+    assert approx(lacy_size_k_for(SPECIES_BROADLEAF), 0.60, 1.0e-9)
+    assert approx(lacy_size_k_for(SPECIES_MAPLE), 0.91, 1.0e-9)
+    assert approx(lacy_size_k_for(SPECIES_CONIFER), 1.0, 1.0e-9)
+    assert lacy_crown_applies(SPECIES_BROADLEAF, LOD_NEAR)
+    assert lacy_crown_applies(SPECIES_MAPLE, LOD_NEAR)
+    assert lacy_crown_applies(99u64, LOD_NEAR)
+    assert !lacy_crown_applies(SPECIES_BROADLEAF, LOD_MID)
+    assert !lacy_crown_applies(SPECIES_BROADLEAF, LOD_FAR)
+    assert !lacy_crown_applies(SPECIES_MAPLE, LOD_MID)
+    assert !lacy_crown_applies(SPECIES_CONIFER, LOD_NEAR)
+    assert !lacy_crown_applies(SPECIES_SHRUB, LOD_NEAR)
+    assert !lacy_crown_applies(SPECIES_COLUMNAR, LOD_NEAR)
+    assert !lacy_crown_applies(SPECIES_PINE, LOD_NEAR)
+    assert !lacy_crown_applies(SPECIES_BARE, LOD_NEAR)
+    // Reference seeds (spike 0d): broadleaf env sky gap in the 8-16 % band
+    // (3-seed mean 15.5 %), coverage ~0.845, near ~9.6k tris.
+    let bseeds: [u64; 3] = [137u64, 101u64, 255u64]
+    let bgap_sum = 0.0
+    let bi = 0u64
+    while bi < 3u64 {
+        let seed = bseeds[bi]
+        let g = crown_gap_probe(SPECIES_BROADLEAF, seed, LOD_NEAR)
+        let g2 = crown_gap_probe(SPECIES_BROADLEAF, seed, LOD_NEAR)
+        let g6 = crown_gap_probe_v6(SPECIES_BROADLEAF, seed, LOD_NEAR)
+        let gap = 1.0 - g.coverage_mean
+        let gap6 = 1.0 - g6.coverage_mean
+        assert gap >= 0.08 && gap <= 0.17
+        assert gap6 < 0.05
+        assert gap > gap6 + 0.10
+        assert approx(g.coverage_mean, g2.coverage_mean, 1.0e-12)
+        assert g.species == SPECIES_BROADLEAF && g.seed == seed && g.lod == LOD_NEAR
+        assert g.span_px > 0u64 && g.card_tris >= 7100u64 && g.card_tris <= 7300u64
+        let tp = build_tree(SPECIES_BROADLEAF, seed, LOD_NEAR)
+        let tp2 = build_tree(SPECIES_BROADLEAF, seed, LOD_NEAR)
+        let tp6 = build_tree_v6(SPECIES_BROADLEAF, seed, LOD_NEAR)
+        let tt = tree_parts_tris(tp)
+        assert tt >= 9400u64 && tt <= 10000u64
+        assert tree_parts_card_tris(tp) >= 7100u64 && tree_parts_card_tris(tp) <= 7300u64
+        assert g.card_tris == tree_parts_card_tris(tp)
+        assert tree_parts_tris(tp6) >= 7000u64 && tree_parts_tris(tp6) <= 7400u64
+        assert parts_same(tp, tp2)
+        assert g.card_tris + g.bark_tris == tt
+        bgap_sum += gap / 3.0
+        bi += 1u64
+    }
+    assert bgap_sum >= 0.08 && bgap_sum <= 0.16
+    // Maple reference seeds: gap band 8-16 %, coverage >= 0.84, near ~9.8k.
+    let mgap_sum = 0.0
+    let mi = 0u64
+    while mi < 3u64 {
+        let seed = bseeds[mi]
+        let g = crown_gap_probe(SPECIES_MAPLE, seed, LOD_NEAR)
+        let gap = 1.0 - g.coverage_mean
+        assert gap >= 0.08 && gap <= 0.16
+        assert g.coverage_mean >= 0.84
+        let tp = build_tree(SPECIES_MAPLE, seed, LOD_NEAR)
+        let tt = tree_parts_tris(tp)
+        assert tt >= 9600u64 && tt <= 10200u64
+        assert tree_parts_card_tris(tp) >= 7100u64 && tree_parts_card_tris(tp) <= 7300u64
+        mgap_sum += gap / 3.0
+        mi += 1u64
+    }
+    assert mgap_sum >= 0.08 && mgap_sum <= 0.16
+    // Non-lacy species: current recipe is byte-identical to frozen v6.
+    let nlsp: [u64; 5] = [1u64, 2u64, 3u64, 5u64, 6u64]
+    let ni = 0u64
+    while ni < 5u64 {
+        let spn = nlsp[ni]
+        let seed = 101u64 + spn * 57u64
+        let lod = 0u64
+        while lod < 3u64 {
+            assert parts_same(build_tree(spn, seed, lod), build_tree_v6(spn, seed, lod))
+            lod += 1u64
+        }
+        let gn = crown_gap_probe(spn, seed, LOD_NEAR)
+        let gn6 = crown_gap_probe_v6(spn, seed, LOD_NEAR)
+        assert approx(gn.coverage_mean, gn6.coverage_mean, 1.0e-12)
+        ni += 1u64
+    }
+    // Lacy species mid/far stay on the v6 shell.
+    let lsp: [u64; 2] = [SPECIES_BROADLEAF, SPECIES_MAPLE]
+    let li = 0u64
+    while li < 2u64 {
+        let spl = lsp[li]
+        assert parts_same(build_tree(spl, 137u64, LOD_MID), build_tree_v6(spl, 137u64, LOD_MID))
+        assert parts_same(build_tree(spl, 137u64, LOD_FAR), build_tree_v6(spl, 137u64, LOD_FAR))
+        li += 1u64
+    }
+    // build_tree_lacy reproduces the default recipe at its tuned multipliers.
+    assert parts_same(build_tree_lacy(SPECIES_BROADLEAF, 137u64, 150u64, 60u64, LOD_NEAR), build_tree(SPECIES_BROADLEAF, 137u64, LOD_NEAR))
+    assert parts_same(build_tree_lacy(SPECIES_MAPLE, 137u64, 150u64, 91u64, LOD_NEAR), build_tree(SPECIES_MAPLE, 137u64, LOD_NEAR))
+    // Anchors: lacy near still stray == 0 with more clusters than v6.
+    let asp: [u64; 2] = [SPECIES_BROADLEAF, SPECIES_MAPLE]
+    let ai = 0u64
+    while ai < 2u64 {
+        let a = tree_anchor_stats(asp[ai], 137u64)
+        let a6 = tree_anchor_stats_v6(asp[ai], 137u64)
+        assert a.stray == 0u64
+        assert a.clusters > a6.clusters
+        ai += 1u64
+    }
+    // Bare: zero card probe; unknown species clamps to broadleaf.
+    let bp = crown_gap_probe(SPECIES_BARE, 303u64, LOD_NEAR)
+    assert bp.coverage_mean == 0.0 && bp.gap_mean == 0.0 && bp.card_tris == 0u64 && bp.span_px == 0u64
+    let ug = crown_gap_probe(99u64, 137u64, LOD_NEAR)
+    let ub = crown_gap_probe(SPECIES_BROADLEAF, 137u64, LOD_NEAR)
+    assert approx(ug.coverage_mean, ub.coverage_mean, 1.0e-12)
+}
+
+test "v0.7 leaf ORM: 2x1024² atlases, channel ranges, alpha mask, determinism, PNG" {
+    assert LEAF_ORM_KIND_COUNT == 2u64
+    assert leaf_orm_kind_at(0u64) == ATLAS_BROADLEAF && leaf_orm_kind_at(1u64) == ATLAS_MAPLE
+    assert leaf_orm_bytes(ATLAS_BROADLEAF) == 4194304u64
+    assert leaf_orm_memory_total() == 8388608u64
+    assert leaf_orm_species_supported(SPECIES_BROADLEAF)
+    assert leaf_orm_species_supported(SPECIES_MAPLE)
+    assert !leaf_orm_species_supported(SPECIES_CONIFER)
+    assert !leaf_orm_species_supported(SPECIES_BARE)
+    assert leaf_orm_valid(ATLAS_BROADLEAF) && leaf_orm_valid(ATLAS_MAPLE)
+    assert !leaf_orm_valid(ATLAS_ROCK)
+    let kinds: [u64; 2] = [ATLAS_BROADLEAF, ATLAS_MAPLE]
+    let ki = 0u64
+    while ki < 2u64 {
+        let kind = kinds[ki]
+        let o = leaf_orm_atlas(kind)
+        let o2 = leaf_orm_atlas(kind)
+        assert o.kind == kind && o.w == 1024u64 && o.h == 1024u64
+        assert o.rgba.len() == 4194304u64
+        assert t_sha_hex(o.rgba.view_of()) == t_sha_hex(o2.rgba.view_of())
+        let rmin = 255u64
+        let rmax = 0u64
+        let gmin = 255u64
+        let gmax = 0u64
+        let bmax = 0u64
+        let amin = 255u64
+        let amax = 0u64
+        let rsum = 0u64
+        let gsum = 0u64
+        let asum = 0u64
+        let n = o.w * o.h
+        let i = 0u64
+        while i < n {
+            let at = i * 4u64
+            let r = o.rgba[at].to_u64()
+            let g = o.rgba[at + 1u64].to_u64()
+            let b = o.rgba[at + 2u64].to_u64()
+            let a = o.rgba[at + 3u64].to_u64()
+            if r < rmin { rmin = r }
+            if r > rmax { rmax = r }
+            if g < gmin { gmin = g }
+            if g > gmax { gmax = g }
+            if b > bmax { bmax = b }
+            if a < amin { amin = a }
+            if a > amax { amax = a }
+            rsum += r
+            gsum += g
+            asum += a
+            i += 1u64
+        }
+        // R inner-leaf AO 140-245 (measured 148-237/239), G roughness 210-250
+        // (224-241/242), B all 0, A transmission mask 45-200 (51-191/192).
+        assert rmin >= 140u64 && rmax <= 245u64 && rmax >= 232u64
+        assert gmin >= 210u64 && gmax <= 250u64 && gmin >= 220u64
+        assert bmax == 0u64
+        assert amin >= 45u64 && amax <= 200u64 && amin <= 60u64 && amax >= 185u64
+        assert rsum / n >= 155u64 && rsum / n <= 172u64
+        assert gsum / n >= 220u64 && gsum / n <= 235u64
+        assert asum / n >= 95u64 && asum / n <= 115u64
+        // Transparent texels carry the tile mean (alpha is data, not cutout).
+        let px0 = o.pixel(0u64, 0u64)
+        assert px0[3] >= 50u8 && px0[0] >= 100u8 && px0[1] >= 200u8
+        let png_now = leaf_orm_png(kind)
+        let png_now2 = leaf_orm_png(kind)
+        assert png_now.len() > 1000u64
+        assert t_sha_hex(png_now.view_of()) == t_sha_hex(png_now2.view_of())
+        assert png_now[0] == 137u8 && png_now[1] == 80u8 && png_now[2] == 78u8 && png_now[3] == 71u8
+        let img = png.decode(png_now.view_of())?
+        assert img.w == 1024u64 && img.h == 1024u64 && img.rgba.len() == o.rgba.len()
+        let ii = 0u64
+        while ii < 4096u64 {
+            assert img.rgba[ii * 4u64 + 2u64] == 0u8
+            ii += 37u64
+        }
+        ki += 1u64
+    }
+    // species → ORM mapping (unknown / bare clamp to broadleaf).
+    assert leaf_orm_texture(SPECIES_BROADLEAF).kind == ATLAS_BROADLEAF
+    assert leaf_orm_texture(SPECIES_MAPLE).kind == ATLAS_MAPLE
+    assert leaf_orm_texture(99u64).kind == ATLAS_BROADLEAF
+    assert leaf_orm_texture(SPECIES_BARE).kind == ATLAS_BROADLEAF
+    assert t_sha_hex(leaf_orm_png_species(SPECIES_MAPLE).view_of()) == t_sha_hex(leaf_orm_png(ATLAS_MAPLE).view_of())
+    // Total base-level texture memory: 57,933,824 B = 55.25 MiB
+    // (46.25 MiB v0.6 + 8 MiB ORM + 1 MiB blade atlas; no 2048² atlases).
+    assert texture_memory_total() == 57933824u64
+}
+
+test "v0.7 blade atlas and clump mesh: 16 blades, 112 tris, base y=0, curved normals" {
+    assert ATLAS_BLADE_GEO == 12u64 && BLADE_GEO_TILE == 256u64
+    assert BLADE_GEO_COUNT == 16u64 && BLADE_GEO_SEGMENTS == 3u64 && BLADE_GEO_TRIS_PER_BLADE == 7u64
+    assert BLADE_GEO_CLUMP_TRIS == 112u64 && BLADE_GEO_CLUMP_VERTS == 144u64
+    assert BLADE_GEO_MAX_CLUMPS == 600u64 && BLADE_GEO_MAX_TRIS == 67200u64
+    let a = leaf_atlas(ATLAS_BLADE_GEO)
+    let b = blade_geo_atlas()
+    assert a.kind == ATLAS_BLADE_GEO && a.w == 512u64 && a.h == 512u64 && a.tile_count() == 4u64
+    assert atlas_dims(ATLAS_BLADE_GEO)[0] == 512u64 && atlas_dims(ATLAS_BLADE_GEO)[2] == 2u64
+    assert leaf_atlas_bytes(ATLAS_BLADE_GEO) == 1048576u64
+    assert t_sha_hex(a.rgba.view_of()) == t_sha_hex(b.rgba.view_of())
+    assert t_sha_hex(a.rgba.view_of()) == t_sha_hex(blade_geo_atlas().rgba.view_of())
+    assert t_sha_hex(a.rgba.view_of()) != t_sha_hex(leaf_atlas(ATLAS_GRASS_BLADES).rgba.view_of())
+    // 4 tiles: binary alpha, ~58 % opaque, RGB-dilated transparent texels.
+    let t = 0u64
+    while t < 4u64 {
+        let ox = (t % 2u64) * 256u64
+        let oy = (t / 2u64) * 256u64
+        let on = 0u64
+        let partial = 0u64
+        let black = 0u64
+        let rsum = 0u64
+        let gsum = 0u64
+        let y = 0u64
+        while y < 256u64 {
+            let x = 0u64
+            while x < 256u64 {
+                let px = a.pixel(ox + x, oy + y)
+                assert px[3] == 0u8 || px[3] == 255u8
+                if px[3] == 255u8 {
+                    on += 1u64
+                    rsum += px[0].to_u64()
+                    gsum += px[1].to_u64()
+                } else {
+                    if px[3] > 0u8 { partial += 1u64 }
+                    if px[0].to_u64() + px[1].to_u64() + px[2].to_u64() < 12u64 { black += 1u64 }
+                }
+                x += 1u64
+            }
+            y += 1u64
+        }
+        let pct = on * 100u64 / 65536u64
+        assert pct >= 55u64 && pct <= 62u64
+        assert partial == 0u64 && black == 0u64
+        assert gsum > rsum
+        t += 1u64
+    }
+    let png_b = blade_geo_png()
+    assert png_b.len() > 1000u64
+    assert t_sha_hex(png_b.view_of()) == t_sha_hex(leaf_atlas_png(ATLAS_BLADE_GEO).view_of())
+    assert png_b[0] == 137u8 && png_b[1] == 80u8
+    // Clumps over 16 seeds: 16 blades, 112 tris, 144 verts, base y = 0,
+    // curved up-biased unit normals, bounds/height, determinism.
+    let tiles: [u64; 4] = [0u64, 1u64, 2u64, 3u64]
+    let s = 0u64
+    while s < 16u64 {
+        let g = blade_clump_mesh(s)
+        assert g.seed == s && g.atlas == ATLAS_BLADE_GEO && g.kind == 0u64 && g.cards == 16u64
+        assert blade_clump_tris(s) == 112u64 && blade_clump_verts(s) == 144u64
+        assert mesh_tris(g.mesh) == 112u64 && mesh_verts(g.mesh) == 144u64
+        let bb = mesh_bounds(g.mesh)
+        assert approx(bb.min_y, 0.0, 1.0e-9)
+        assert bb.max_y >= 0.30 && bb.max_y <= 0.50
+        assert approx(bb.max_y, g.height, 1.0e-5)
+        assert approx(g.height, blade_clump_height(s, 0u64), 1.0e-12)
+        assert approx(g.height, grass_clump_height(s, 0u64), 1.0e-12)
+        assert bb.max_x - bb.min_x >= 0.20 && bb.max_x - bb.min_x <= 0.60
+        assert bb.max_z - bb.min_z >= 0.20 && bb.max_z - bb.min_z <= 0.60
+        let nv = g.mesh.normals.len() / 3u64
+        let nsum = 0.0
+        let i = 0u64
+        while i < nv {
+            let nx = g.mesh.normals[i * 3u64].to_f64()
+            let ny = g.mesh.normals[i * 3u64 + 1u64].to_f64()
+            let nz = g.mesh.normals[i * 3u64 + 2u64].to_f64()
+            let nl = std.f64.sqrt(nx * nx + ny * ny + nz * nz)
+            assert std.f64.abs(nl - 1.0) <= 2.0e-3
+            assert ny > 0.25
+            assert finite(g.mesh.positions[i * 3u64].to_f64())
+            assert finite(g.mesh.positions[i * 3u64 + 1u64].to_f64())
+            assert finite(g.mesh.positions[i * 3u64 + 2u64].to_f64())
+            nsum += ny
+            i += 1u64
+        }
+        let mean_ny = nsum / nv.to_f64()
+        assert mean_ny >= 0.68 && mean_ny <= 0.78
+        // Valid blade-atlas tile UVs.
+        let ui = 0u64
+        while ui < nv {
+            assert uv_in_any_tile(ATLAS_BLADE_GEO, g.mesh.uvs[ui * 2u64].to_f64(), g.mesh.uvs[ui * 2u64 + 1u64].to_f64(), tiles)
+            ui += 1u64
+        }
+        // Indices in range.
+        let nt = mesh_tris(g.mesh)
+        let ti2 = 0u64
+        while ti2 < nt {
+            let i0 = g.mesh.indices[ti2 * 3u64].to_u64()
+            let i1 = g.mesh.indices[ti2 * 3u64 + 1u64].to_u64()
+            let i2 = g.mesh.indices[ti2 * 3u64 + 2u64].to_u64()
+            assert i0 < nv && i1 < nv && i2 < nv
+            ti2 += 1u64
+        }
+        let g2 = blade_clump_mesh(s)
+        assert t_sha_hex(bytes_of_f32(g.mesh.positions.view_of()).view_of()) == t_sha_hex(bytes_of_f32(g2.mesh.positions.view_of()).view_of())
+        s += 1u64
+    }
+    // Variants differ; kinds keep the same card/tri budget.
+    let gk0 = blade_clump_mesh_kind(7u64, 0u64)
+    let gk1 = blade_clump_mesh_kind(7u64, 1u64)
+    let gk2 = blade_clump_mesh_kind(7u64, 2u64)
+    assert gk0.kind == 0u64 && gk1.kind == 1u64 && gk2.kind == 2u64
+    assert mesh_tris(gk1.mesh) == 112u64 && mesh_tris(gk2.mesh) == 112u64
+    assert t_sha_hex(bytes_of_f32(gk0.mesh.positions.view_of()).view_of()) != t_sha_hex(bytes_of_f32(gk1.mesh.positions.view_of()).view_of())
+    assert t_sha_hex(bytes_of_f32(gk0.mesh.positions.view_of()).view_of()) != t_sha_hex(bytes_of_f32(gk2.mesh.positions.view_of()).view_of())
+}
+
+test "v0.7 blade scatter: 600 cap, 20-float records, 48,000 B, height seating, determinism" {
+    let c = ground_cover_batch_blades(77u64, -10.0, -10.0, 20.0, 20.0, 0.6, 0.0, 0.0, 0.0, 0.75, 1.35)
+    assert c.count > 60u64 && c.count < 600u64
+    assert c.records.len() == c.count * 20u64
+    assert c.max_clumps == 600u64 && c.tris_per_clump == 112u64
+    assert c.count * c.tris_per_clump <= 67200u64
+    let i = 0u64
+    while i < c.count {
+        let o = i * 20u64
+        let x = c.records[o + 12u64].to_f64()
+        let y = c.records[o + 13u64].to_f64()
+        let z = c.records[o + 14u64].to_f64()
+        let w = c.records[o + 15u64].to_f64()
+        assert x >= -10.0 && x <= 10.0 && z >= -10.0 && z <= 10.0
+        assert approx(y, 0.0, 1.0e-5) && approx(w, 1.0, 1.0e-5)
+        let sx = std.f64.sqrt(c.records[o].to_f64() * c.records[o].to_f64() + c.records[o + 1u64].to_f64() * c.records[o + 1u64].to_f64() + c.records[o + 2u64].to_f64() * c.records[o + 2u64].to_f64())
+        assert sx >= 0.74 && sx <= 1.36
+        assert finite(c.records[o + 4u64].to_f64())
+        let tr = c.records[o + 16u64]
+        assert tr >= 0.90f32 && tr <= 1.12f32
+        i += 1u64
+    }
+    let c2 = ground_cover_batch_blades(77u64, -10.0, -10.0, 20.0, 20.0, 0.6, 0.0, 0.0, 0.0, 0.75, 1.35)
+    assert c2.count == c.count
+    assert t_sha_hex(bytes_of_f32(c.records.view_of()).view_of()) == t_sha_hex(bytes_of_f32(c2.records.view_of()).view_of())
+    // Cap: 100x100 m at density 1.0 stops at 600 clumps = 12,000 floats =
+    // 48,000 B records = 67,200 tris (within the 72k blade budget).
+    let big = ground_cover_batch_blades(77u64, -50.0, -50.0, 100.0, 100.0, 1.0, 0.0, 0.0, 0.0, 0.75, 1.35)
+    assert big.count == 600u64 && big.records.len() == 12000u64 && big.records.len() * 4u64 == 48000u64
+    assert big.count * big.tris_per_clump == 67200u64
+    assert big.max_clumps == 600u64
+    // Zero density empty; higher density more clumps.
+    let z0 = ground_cover_batch_blades(77u64, -10.0, -10.0, 20.0, 20.0, 0.0, 0.0, 0.0, 0.0, 0.75, 1.35)
+    assert z0.count == 0u64 && z0.records.len() == 0u64
+    let lo = ground_cover_batch_blades(77u64, -10.0, -10.0, 20.0, 20.0, 0.25, 0.0, 0.0, 0.0, 0.75, 1.35)
+    let hi = ground_cover_batch_blades(77u64, -10.0, -10.0, 20.0, 20.0, 0.95, 0.0, 0.0, 0.0, 0.75, 1.35)
+    assert hi.count > lo.count && lo.count > 0u64
+    // Sloped plane seating: base y = y0 + slope_x*(x-x0) + slope_z*(z-z0).
+    let gs = ground_cover_batch_blades(91u64, 4.0, -6.0, 12.0, 9.0, 0.5, 0.25, 0.1, -0.05, 0.8, 1.2)
+    assert gs.count > 10u64
+    let j = 0u64
+    while j < gs.count {
+        let o = j * 20u64
+        let x = gs.records[o + 12u64].to_f64()
+        let z = gs.records[o + 14u64].to_f64()
+        let y = gs.records[o + 13u64].to_f64()
+        assert approx(y, 0.25 + 0.1 * (x - 4.0) - 0.05 * (z + 6.0), 1.0e-4)
+        j += 1u64
+    }
+    // Terrain-height grid seating: 5x5 ramp h = 0.2*ix + 0.3*iz over 10 m.
+    let heights = Vec.with_capacity<f32>(25u64)
+    let hz = 0u64
+    while hz < 5u64 {
+        let hx = 0u64
+        while hx < 5u64 {
+            heights.push((hx.to_f64() * 0.2 + hz.to_f64() * 0.3).to_f32())
+            hx += 1u64
+        }
+        hz += 1u64
+    }
+    let gg = ground_cover_batch_blades_grid(77u64, 0.0, 0.0, 10.0, 10.0, 0.9, heights.clone(), 5u64, 5u64, 0.8, 1.2)
+    assert gg.count > 20u64 && gg.count <= 600u64
+    let gi = 0u64
+    while gi < gg.count {
+        let o = gi * 20u64
+        let x = gg.records[o + 12u64].to_f64()
+        let z = gg.records[o + 14u64].to_f64()
+        let y = gg.records[o + 13u64].to_f64()
+        assert approx(y, 0.08 * x + 0.12 * z, 1.0e-3)
+        gi += 1u64
+    }
+    // Invalid inputs empty: negative size, bad grid.
+    let neg = ground_cover_batch_blades(5u64, 0.0, 0.0, -1.0, 10.0, 0.5, 0.0, 0.0, 0.0, 0.8, 1.0)
+    assert neg.count == 0u64 && neg.records.len() == 0u64
+    let badg = ground_cover_batch_blades_grid(77u64, 0.0, 0.0, 10.0, 10.0, 0.9, heights, 1u64, 5u64, 0.8, 1.2)
+    assert badg.count == 0u64
+}
+
+test "v0.7 species mix: class mapping, weights sum 1, trees_for_cell, clump density" {
+    assert VEG_CLASS_NONE == 0u64 && VEG_CLASS_GRASS == 1u64 && VEG_CLASS_SCRUB == 2u64
+    assert VEG_CLASS_TREE == 3u64 && VEG_CLASS_BUILT == 4u64 && VEG_CLASS_WATER == 5u64 && VEG_CLASS_COUNT == 6u64
+    assert veg_class_has_trees(VEG_CLASS_TREE) && veg_class_has_trees(VEG_CLASS_SCRUB)
+    assert !veg_class_has_trees(VEG_CLASS_GRASS) && !veg_class_has_trees(VEG_CLASS_BUILT) && !veg_class_has_trees(VEG_CLASS_NONE) && !veg_class_has_trees(VEG_CLASS_WATER)
+    // Tree cell: broadleaf, maple, conifer, pine; weights sum to 1.
+    let mt = species_mix_for(VEG_CLASS_TREE, 0.7, 12.0, 42u64)
+    assert mt.len() == 4u64
+    assert mt[0].species == SPECIES_BROADLEAF && mt[1].species == SPECIES_MAPLE && mt[2].species == SPECIES_CONIFER && mt[3].species == SPECIES_PINE
+    let tsum = 0.0
+    let ti = 0u64
+    while ti < 4u64 {
+        assert mt[ti].weight > 0.05 && mt[ti].weight < 0.60
+        tsum += mt[ti].weight
+        ti += 1u64
+    }
+    assert approx(tsum, 1.0, 1.0e-12)
+    // Determinism; a different seed changes weights but still sums to 1.
+    let mt2 = species_mix_for(VEG_CLASS_TREE, 0.7, 12.0, 42u64)
+    let mt3 = species_mix_for(VEG_CLASS_TREE, 0.7, 12.0, 43u64)
+    let ts2 = 0.0
+    let ts3 = 0.0
+    let diff = 0.0
+    let tj = 0u64
+    while tj < 4u64 {
+        assert approx(mt[tj].weight, mt2[tj].weight, 1.0e-15)
+        ts2 += mt2[tj].weight
+        ts3 += mt3[tj].weight
+        diff += std.f64.abs(mt[tj].weight - mt3[tj].weight)
+        tj += 1u64
+    }
+    assert approx(ts2, 1.0, 1.0e-12) && approx(ts3, 1.0, 1.0e-12) && diff > 0.01
+    // Scrub cell: shrub primary + columnar small.
+    let ms = species_mix_for(VEG_CLASS_SCRUB, 0.5, 2.0, 42u64)
+    assert ms.len() == 2u64 && ms[0].species == SPECIES_SHRUB && ms[1].species == SPECIES_COLUMNAR
+    assert approx(ms[0].weight + ms[1].weight, 1.0, 1.0e-12)
+    assert ms[0].weight >= 0.60 && ms[0].weight > ms[1].weight && ms[1].weight > 0.0
+    // Grass / built / none / water / low density / unknown: no trees.
+    assert species_mix_for(VEG_CLASS_GRASS, 0.9, 5.0, 1u64).len() == 0u64
+    assert species_mix_for(VEG_CLASS_BUILT, 0.4, 8.0, 3u64).len() == 0u64
+    assert species_mix_for(VEG_CLASS_NONE, 0.0, 0.0, 0u64).len() == 0u64
+    assert species_mix_for(VEG_CLASS_WATER, 0.8, 10.0, 5u64).len() == 0u64
+    assert species_mix_for(VEG_CLASS_TREE, 0.6, 0.5, 2u64).len() == 0u64
+    assert species_mix_for(VEG_CLASS_TREE, 0.01, 50.0, 2u64).len() == 0u64
+    assert species_mix_for(VEG_CLASS_TREE, 0.0, 50.0, 2u64).len() == 0u64
+    assert species_mix_for(99u64, 0.8, 20.0, 4u64).len() == 0u64
+    // NaN / negative inputs are safe.
+    let nanf = 0.0 / 0.0
+    assert species_mix_for(VEG_CLASS_TREE, nanf, 10.0, 1u64).len() == 0u64
+    assert species_mix_for(VEG_CLASS_TREE, 0.5, nanf, 1u64).len() == 0u64
+    assert species_mix_for(VEG_CLASS_TREE, 0.5, -3.0, 1u64).len() == 0u64
+    // trees_for_cell: round(trees_per_ha * area / 10000), clamped to cap.
+    assert trees_for_cell(12.0, 1000.0, 10u64) == 1u64
+    assert trees_for_cell(25.0, 2000.0, 100u64) == 5u64
+    assert trees_for_cell(15.0, 1000.0, 10u64) == 2u64
+    assert trees_for_cell(0.0, 1000.0, 10u64) == 0u64
+    assert trees_for_cell(-4.0, 1000.0, 10u64) == 0u64
+    assert trees_for_cell(10.0, 0.0, 10u64) == 0u64
+    assert trees_for_cell(10.0, -100.0, 10u64) == 0u64
+    assert trees_for_cell(nanf, 1000.0, 10u64) == 0u64
+    assert trees_for_cell(10.0, 10000.0, 0u64) == 0u64
+    assert trees_for_cell(100.0, 10000.0, 3u64) == 3u64
+    assert trees_for_cell(1.0e18, 10000.0, 50u64) == 50u64
+    // clump_density_for: grass densest, then scrub, tree understory; hard classes 0.
+    assert approx(clump_density_for(VEG_CLASS_GRASS, 0.9), 0.765, 1.0e-9)
+    assert approx(clump_density_for(VEG_CLASS_SCRUB, 0.5), 0.225, 1.0e-9)
+    assert approx(clump_density_for(VEG_CLASS_TREE, 0.7), 0.21, 1.0e-9)
+    assert approx(clump_density_for(VEG_CLASS_BUILT, 0.4), 0.0, 1.0e-12)
+    assert approx(clump_density_for(VEG_CLASS_GRASS, nanf), 0.0, 1.0e-12)
+    assert approx(clump_density_for(VEG_CLASS_GRASS, 2.0), 0.85, 1.0e-9)
+}
+
+test "v0.7 wind flutter: leaf flutter per species, grass matches blades, gpu3d fields" {
+    assert WIND_FLUTTER_AMP_MAX > 0.0f32
+    assert WIND_FLUTTER_FREQ_MIN < WIND_FLUTTER_FREQ_MAX
+    let exp_amp: [f32; 7] = [0.030f32, 0.012f32, 0.026f32, 0.022f32, 0.032f32, 0.016f32, 0.0f32]
+    let exp_freq: [f32; 7] = [6.2f32, 5.0f32, 6.8f32, 6.0f32, 6.6f32, 5.4f32, 0.0f32]
+    let sp = 0u64
+    while sp < SPECIES_COUNT {
+        let fl = flora_wind_flutter(sp)
+        assert approx(fl.amp.to_f64(), exp_amp[sp].to_f64(), 1.0e-6)
+        assert approx(fl.freq.to_f64(), exp_freq[sp].to_f64(), 1.0e-6)
+        assert fl.amp >= 0.0f32 && fl.freq >= 0.0f32
+        assert fl.amp.to_f64() <= WIND_FLUTTER_AMP_MAX.to_f64()
+        let w = flora_wind(sp)
+        assert w.flutter_amp == fl.amp && w.flutter_freq == fl.freq
+        assert wind_spec_valid(w)
+        let ws = flora_wind_seed(sp, 101u64 + sp * 57u64)
+        assert ws.flutter_amp == fl.amp && ws.flutter_freq == fl.freq
+        assert wind_spec_valid(ws)
+        if sp == SPECIES_BARE {
+            assert fl.amp == 0.0f32 && fl.freq == 0.0f32
+        } else {
+            assert fl.amp > 0.0f32 && fl.freq >= WIND_FLUTTER_FREQ_MIN && fl.freq <= WIND_FLUTTER_FREQ_MAX
+        }
+        sp += 1u64
+    }
+    // Leaves flutter most on broadleaf/maple; conifers (needle boughs) least
+    // among foliage species.
+    let fb = flora_wind_flutter(SPECIES_BROADLEAF)
+    let fm = flora_wind_flutter(SPECIES_MAPLE)
+    let fc = flora_wind_flutter(SPECIES_CONIFER)
+    let fp = flora_wind_flutter(SPECIES_PINE)
+    assert fb.amp > fc.amp && fm.amp > fc.amp && fp.amp > fc.amp && fc.amp > 0.0f32
+    assert fb.freq > fc.freq && fm.freq > fc.freq
+    // Unknown species clamps to broadleaf flutter.
+    assert flora_wind_flutter(99u64).amp == fb.amp && flora_wind_flutter(99u64).freq == fb.freq
+    // Grass card clumps match the geometric blade clump flutter params.
+    let gw = grass_clump_wind()
+    let bw = blade_wind()
+    assert gw.flutter_amp == bw.flutter_amp && gw.flutter_freq == bw.flutter_freq
+    assert approx(bw.flutter_amp.to_f64(), 0.030, 1.0e-6)
+    assert approx(bw.flutter_freq.to_f64(), 6.2, 1.0e-6)
+    assert approx(bw.amp.to_f64(), 0.085, 1.0e-6)
+    assert approx(bw.freq.to_f64(), 1.20, 1.0e-6)
+    assert approx(bw.height.to_f64(), 0.50, 1.0e-6)
+    assert bw.dir[0] == 1.0f32 && bw.dir[1] == 0.0f32
+    assert gw.flutter_amp == 0.030f32 && gw.flutter_freq == 6.2f32
+    assert wind_spec_valid(gw)
+    // v0.6 back-compat: base sway spec values unchanged.
+    assert approx(flora_wind(SPECIES_BROADLEAF).amp.to_f64(), 0.085, 1.0e-6)
+    assert approx(flora_wind(SPECIES_MAPLE).amp.to_f64(), 0.090, 1.0e-6)
+    assert approx(flora_wind(SPECIES_CONIFER).amp.to_f64(), 0.040, 1.0e-6)
+}
+
+test "fixtures: v7 measured lacy, ORM, blades, species mix, flutter and PNGs" {
+    provide { std.sys.Host } {
+        let raw = std.sys.Fs.read_text("tests/fixtures/flora_v7_measured.json")?
+        let root = std.json.Cursor.new(std.bytes.of_str(raw))
+        // lacy (6 species fixture seeds)
+        let lacy = root.field("lacy")?
+        let seen = 0u64
+        let more = true
+        while more {
+            let nxt = lacy.next_elem()?
+            if nxt is .Some(e) {
+                let sp = e.field("species")?.as_u64()?
+                let seed = e.field("seed")?.as_u64()?
+                let applies = if lacy_crown_applies(sp, LOD_NEAR) { 1u64 } else { 0u64 }
+                assert e.field("applies")?.as_u64()? == applies
+                let g = crown_gap_probe(sp, seed, LOD_NEAR)
+                let g6 = crown_gap_probe_v6(sp, seed, LOD_NEAR)
+                let tp = build_tree(sp, seed, LOD_NEAR)
+                let tp6 = build_tree_v6(sp, seed, LOD_NEAR)
+                assert e.field("near_tris")?.as_u64()? == tree_parts_tris(tp)
+                assert e.field("near_tris_v6")?.as_u64()? == tree_parts_tris(tp6)
+                assert e.field("near_cards")?.as_u64()? == tree_parts_card_tris(tp)
+                assert approx(1.0 - g.coverage_mean, e.field("env_gap")?.as_f64()?, 1.0e-4)
+                assert approx(1.0 - g6.coverage_mean, e.field("env_gap_v6")?.as_f64()?, 1.0e-4)
+                assert approx(g.gap_mean, e.field("span_gap")?.as_f64()?, 1.0e-4)
+                assert approx(crown_coverage(sp, seed, LOD_NEAR).min_view, e.field("cov_min")?.as_f64()?, 1.0e-4)
+                seen += 1u64
+            } else {
+                more = false
+            }
+        }
+        assert seen == 6u64
+        // lacy_ref (broadleaf + maple reference seeds)
+        let lref = root.field("lacy_ref")?
+        let rseen = 0u64
+        let rmore = true
+        while rmore {
+            let nxt = lref.next_elem()?
+            if nxt is .Some(e) {
+                let sp = e.field("species")?.as_u64()?
+                let seed = e.field("seed")?.as_u64()?
+                let g = crown_gap_probe(sp, seed, LOD_NEAR)
+                let g6 = crown_gap_probe_v6(sp, seed, LOD_NEAR)
+                assert approx(g.coverage_mean, e.field("cov_mean")?.as_f64()?, 1.0e-4)
+                assert approx(1.0 - g.coverage_mean, e.field("env_gap")?.as_f64()?, 1.0e-4)
+                assert approx(1.0 - g6.coverage_mean, e.field("env_gap_v6")?.as_f64()?, 1.0e-4)
+                assert e.field("near_tris")?.as_u64()? == tree_parts_tris(build_tree(sp, seed, LOD_NEAR))
+                let gap = e.field("env_gap")?.as_f64()?
+                assert gap >= 0.08 && gap <= 0.17
+                rseen += 1u64
+            } else {
+                rmore = false
+            }
+        }
+        assert rseen == 6u64
+        // ORM
+        let orm = root.field("orm")?
+        let oi = 0u64
+        while oi < 2u64 {
+            let e = orm.index(oi)?
+            let kind = e.field("kind")?.as_u64()?
+            let o = leaf_orm_atlas(kind)
+            let png_b = leaf_orm_png(kind)
+            assert e.field("w")?.as_u64()? == 1024u64 && e.field("h")?.as_u64()? == 1024u64
+            assert e.field("bytes")?.as_u64()? == 4194304u64
+            assert e.field("png_bytes")?.as_u64()? == png_b.len()
+            assert e.field("png_sha256")?.as_str()? == t_sha_hex(png_b.view_of())
+            assert e.field("mean_r")?.as_u64()? == 163u64
+            assert e.field("mean_g")?.as_u64()? == 227u64
+            assert e.field("mean_a")?.as_u64()? == 105u64
+            assert e.field("b_max")?.as_u64()? == 0u64
+            assert o.w == 1024u64 && o.h == 1024u64
+            // Committed PNG matches library output byte for byte.
+            let fname = if kind == ATLAS_MAPLE { "tests/fixtures/leaf_orm_maple.png" } else { "tests/fixtures/leaf_orm_broadleaf.png" }
+            let fb = std.sys.Fs.read(fname)?
+            assert fb.len() == png_b.len()
+            assert t_sha_hex(fb.view_of()) == e.field("png_sha256")?.as_str()?
+            oi += 1u64
+        }
+        // blade atlas + committed PNG
+        let ba = root.field("blade_atlas")?
+        let bat = blade_geo_atlas()
+        let bap = blade_geo_png()
+        assert ba.field("kind")?.as_u64()? == ATLAS_BLADE_GEO
+        assert ba.field("w")?.as_u64()? == 512u64 && ba.field("h")?.as_u64()? == 512u64
+        assert ba.field("tiles")?.as_u64()? == 4u64
+        assert ba.field("bytes")?.as_u64()? == 1048576u64
+        assert ba.field("png_sha256")?.as_str()? == t_sha_hex(bap.view_of())
+        assert ba.field("partial_alpha")?.as_u64()? == 0u64
+        assert ba.field("black_transparent")?.as_u64()? == 0u64
+        assert bat.w == 512u64 && bat.h == 512u64
+        let bfile = std.sys.Fs.read("tests/fixtures/atlas_blade_geo.png")?
+        assert bfile.len() == bap.len()
+        assert t_sha_hex(bfile.view_of()) == ba.field("png_sha256")?.as_str()?
+        // blade clumps
+        let bc = root.field("blade_clumps")?
+        let cs = 0u64
+        while cs < 6u64 {
+            let e = bc.index(cs)?
+            let g = blade_clump_mesh(cs)
+            let bb = mesh_bounds(g.mesh)
+            assert e.field("cards")?.as_u64()? == g.cards
+            assert e.field("tris")?.as_u64()? == 112u64
+            assert e.field("verts")?.as_u64()? == 144u64
+            assert approx(g.height, e.field("height")?.as_f64()?, 1.0e-3)
+            assert approx(bb.min_y, e.field("min_y")?.as_f64()?, 1.0e-5)
+            assert approx(bb.max_y, e.field("max_y")?.as_f64()?, 1.0e-4)
+            cs += 1u64
+        }
+        // blade scatter + wind
+        let sc = root.field("blade_scatter")?
+        let cc = ground_cover_batch_blades(77u64, -10.0, -10.0, 20.0, 20.0, 0.6, 0.0, 0.0, 0.0, 0.75, 1.35)
+        let cc2 = ground_cover_batch_blades(77u64, -50.0, -50.0, 100.0, 100.0, 1.0, 0.0, 0.0, 0.0, 0.75, 1.35)
+        assert sc.field("area20_d0_6_count")?.as_u64()? == cc.count
+        assert sc.field("area20_d0_6_bytes")?.as_u64()? == cc.records.len() * 4u64
+        assert sc.field("area100_d1_count")?.as_u64()? == cc2.count
+        assert sc.field("area100_d1_bytes")?.as_u64()? == cc2.records.len() * 4u64
+        assert sc.field("area100_d1_bytes")?.as_u64()? == 48000u64
+        assert sc.field("area100_d1_tris")?.as_u64()? == 67200u64
+        assert sc.field("max_clumps")?.as_u64()? == 600u64
+        assert sc.field("tris_per_clump")?.as_u64()? == 112u64
+        let bwend = root.field("blade_wind")?
+        let bw = blade_wind()
+        assert approx(bw.amp.to_f64(), bwend.field("amp")?.as_f64()?, 1.0e-3)
+        assert approx(bw.flutter_amp.to_f64(), bwend.field("flutter_amp")?.as_f64()?, 1.0e-3)
+        assert approx(bw.flutter_freq.to_f64(), bwend.field("flutter_freq")?.as_f64()?, 1.0e-3)
+        // species mix entries
+        let mix = root.field("species_mix")?
+        let mi = 0u64
+        while mi < 8u64 {
+            let e = mix.index(mi)?
+            let cls = e.field("class")?.as_u64()?
+            let veg = e.field("veg_fraction")?.as_f64()?
+            let tph = e.field("trees_per_ha")?.as_f64()?
+            let seed = e.field("seed")?.as_u64()?
+            let m = species_mix_for(cls, veg, tph, seed)
+            let ws = e.field("weights")?
+            let more2 = true
+            let j = 0u64
+            while more2 {
+                let nxt2 = ws.next_elem()?
+                if nxt2 is .Some(we) {
+                    assert j < m.len()
+                    assert we.field("species")?.as_u64()? == m[j].species
+                    assert approx(we.field("weight")?.as_f64()?, m[j].weight, 1.0e-5)
+                    j += 1u64
+                } else {
+                    more2 = false
+                }
+            }
+            assert j == m.len()
+            mi += 1u64
+        }
+        assert root.field("texture_memory_total")?.as_u64()? == texture_memory_total()
+        // flutter entries
+        let fl = root.field("flutter")?
+        let fi = 0u64
+        while fi < SPECIES_COUNT {
+            let e = fl.index(fi)?
+            let f = flora_wind_flutter(fi)
+            assert approx(f.amp.to_f64(), e.field("amp")?.as_f64()?, 1.0e-3)
+            assert approx(f.freq.to_f64(), e.field("freq")?.as_f64()?, 1.0e-3)
+            fi += 1u64
+        }
+        // batch120 / near120 (v0.7 lacy near): lacy raises near tris vs v6.
+        let b120 = root.field("batch120")?
+        assert b120.field("count")?.as_u64()? == 120u64
+        assert b120.field("draws")?.as_u64()? == 14u64
+        assert b120.field("groups")?.as_u64()? == 21u64
+        let bt = b120.field("tris")?.as_u64()?
+        assert bt > 144785u64 && bt <= 160000u64
+        let bn = root.field("batch_near120")?
+        assert bn.field("draws")?.as_u64()? == 12u64
+        assert bn.field("tris")?.as_u64()? > 734594u64 && bn.field("tris")?.as_u64()? <= 850000u64
+        // anchors (v0.7): stray 0 for every species over 24 seeds.
+        let anch = root.field("anchors")?
+        let spa = 0u64
+        while spa < SPECIES_COUNT {
+            let e = anch.index(spa)?
+            let stray = 0u64
+            let kk = 0u64
+            while kk < 24u64 {
+                let seed = 2000u64 + kk * 61u64 + spa * 17u64
+                let a = tree_anchor_stats(spa, seed)
+                stray += a.stray
+                kk += 1u64
+            }
+            assert stray == 0u64 && e.field("stray")?.as_u64()? == 0u64
+            spa += 1u64
         }
     }
 }
