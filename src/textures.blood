@@ -79,6 +79,20 @@ pub const ATLAS_LEAF_HERO: u64 = 14u64
 /// Slot 15 is the ORM key only; it is not a `LeafAtlas` kind. +4 MiB decoded.
 pub const ATLAS_LEAF_HERO_ORM: u64 = 15u64
 
+/// v1.1 ground detail albedo tile (Wave 15 C.3): 512² opaque RGBA8, tileable in
+/// both axes, carrying luminance variation plus dry straw patches so the ground
+/// the sward band grows from stops reading as one flat lawn colour. Slot 16;
+/// upload with `srgb = true`, mips on.
+pub const ATLAS_GROUND_DETAIL_ALBEDO: u64 = 16u64
+/// v1.1 ground detail normal tile: 512² opaque RGBA8 tangent-space normal
+/// (`n · 0.5 + 0.5`, linear, alpha 255) derived from the same height field as
+/// the albedo tile. Slot 17; upload with `srgb = false`.
+pub const ATLAS_GROUND_DETAIL_NORMAL: u64 = 17u64
+/// Ground detail tile edge (px) — 512 is the 512–1024 window's low end: +1 MiB
+/// per tile decoded (2 MiB for the albedo+normal pair).
+pub const GROUND_DETAIL_W: u64 = 512u64
+pub const GROUND_DETAIL_H: u64 = 512u64
+
 /// v0.9 hero atlas metadata: slot ids, dimensions, pinned baked PNG sizes and
 /// the CC0 source ids (`ambientCG LeafSet004` + `LeafSet005`).
 pub struct HeroLeafAtlasInfo {
@@ -201,7 +215,7 @@ pub fn LeafAtlas.tile_count(a: LeafAtlas) -> u64 {
 /// top-left), inset by 1 px against filter bleed into neighbouring tiles.
 /// Out-of-range tiles wrap modulo the tile count; unknown kinds clamp to 0.
 pub fn atlas_tile_rect(kind: u64, tile: u64) -> [f32; 4] {
-    let k = if kind < ATLAS_COUNT || kind == ATLAS_ROCK || kind == ATLAS_GRASS_BLADES || kind == ATLAS_BLADE_GEO || kind == ATLAS_SHRUB_DRY || kind == ATLAS_LEAF_HERO || kind == ATLAS_LEAF_HERO_ORM { kind } else { 0u64 }
+    let k = if kind < ATLAS_COUNT || kind == ATLAS_ROCK || kind == ATLAS_GRASS_BLADES || kind == ATLAS_BLADE_GEO || kind == ATLAS_SHRUB_DRY || kind == ATLAS_LEAF_HERO || kind == ATLAS_LEAF_HERO_ORM || kind == ATLAS_GROUND_DETAIL_ALBEDO || kind == ATLAS_GROUND_DETAIL_NORMAL { kind } else { 0u64 }
     let d = atlas_dims(k)
     let w = d[0]
     let h = d[1]
@@ -326,6 +340,7 @@ pub fn atlas_dims(kind: u64) -> [u64; 4] {
     if kind == ATLAS_BLADE_GEO { return [512u64, 512u64, 2u64, 2u64] }
     if kind == ATLAS_SHRUB_DRY { return [512u64, 512u64, 2u64, 2u64] }
     if kind == ATLAS_LEAF_HERO || kind == ATLAS_LEAF_HERO_ORM { return [1024u64, 1024u64, 4u64, 4u64] }
+    if kind == ATLAS_GROUND_DETAIL_ALBEDO || kind == ATLAS_GROUND_DETAIL_NORMAL { return [GROUND_DETAIL_W, GROUND_DETAIL_H, 1u64, 1u64] }
     let k = if kind < ATLAS_COUNT { kind } else { 0u64 }
     if k == ATLAS_BROADLEAF || k == ATLAS_MAPLE || k == ATLAS_CONIFER || k == ATLAS_BROADLEAF_SPRING {
         [1024u64, 1024u64, 4u64, 4u64]
@@ -349,6 +364,145 @@ pub fn texture_memory_total() -> u64 {
         k += 1u64
     }
     t + BARK_COUNT * (bark_bytes() + bark_normal_bytes()) + 256u64 * 256u64 * 4u64 + leaf_atlas_bytes(ATLAS_GRASS_BLADES) + leaf_atlas_bytes(ATLAS_BLADE_GEO) + leaf_atlas_bytes(ATLAS_SHRUB_DRY) + leaf_atlas_bytes(ATLAS_LEAF_HERO) + leaf_atlas_bytes(ATLAS_LEAF_HERO_ORM) + leaf_orm_memory_total()
+}
+
+// ---------------------------------------------------------------- v1.1 ground detail
+
+/// Tileable periodic value noise for the ground detail tiles: `period` lattice
+/// cells across the tile, smoothstep interpolation, wrapped in both axes.
+priv fn gd_noise(x: f64, y: f64, period: f64, seed: u64) -> f64 {
+    let fx = x / period
+    let fy = y / period
+    let x0 = std.f64.floor(fx)
+    let y0 = std.f64.floor(fy)
+    let tx = fx - x0
+    let ty = fy - y0
+    let sx = tx * tx * (3.0 - 2.0 * tx)
+    let sy = ty * ty * (3.0 - 2.0 * ty)
+    let n = (GROUND_DETAIL_W.to_f64() / period).to_u64()
+    let xa = x0.to_u64() % n
+    let ya = y0.to_u64() % n
+    let xb = (xa + 1u64) % n
+    let yb = (ya + 1u64) % n
+    let h00 = hash_unit(seed, xa, ya)
+    let h10 = hash_unit(seed, xb, ya)
+    let h01 = hash_unit(seed, xa, yb)
+    let h11 = hash_unit(seed, xb, yb)
+    let a = h00 + (h10 - h00) * sx
+    let b = h01 + (h11 - h01) * sx
+    a + (b - a) * sy
+}
+
+/// Ground detail height field in `[0, 1]`: five periodic octaves (128/64/32/16/8
+/// px) with a 0.5 falloff, plus a soft mound term so normals read at grazing
+/// sun. Deterministic; tileable.
+priv fn gd_height(x: f64, y: f64) -> f64 {
+    let h = gd_noise(x, y, 128.0, 0x6D01u64) * 1.0
+        + gd_noise(x, y, 64.0, 0x6D02u64) * 0.5
+        + gd_noise(x, y, 32.0, 0x6D03u64) * 0.25
+        + gd_noise(x, y, 16.0, 0x6D04u64) * 0.125
+        + gd_noise(x, y, 8.0, 0x6D05u64) * 0.0625
+    h / 1.9375
+}
+
+/// Ground detail albedo tile: 512² opaque RGBA8 lawn/soil with luminance
+/// variation (±18 %) and dry straw patches driven by a low-frequency mask
+/// (~28 % of the tile), so a tiled ground no longer reads as one flat lawn
+/// colour. sRGB bytes, alpha 255; tileable in both axes.
+pub fn atlas_ground_detail_albedo() -> LeafAtlas {
+    let n = GROUND_DETAIL_W * GROUND_DETAIL_H
+    let rgba = buf_new(GROUND_DETAIL_W, GROUND_DETAIL_H, 255u8)
+    let y = 0u64
+    while y < GROUND_DETAIL_H {
+        let x = 0u64
+        while x < GROUND_DETAIL_W {
+            let xf = x.to_f64()
+            let yf = y.to_f64()
+            let h = gd_height(xf, yf)
+            let micro = gd_noise(xf, yf, 4.0, 0x6D09u64)
+            let dry = gd_noise(xf, yf, 96.0, 0x6D07u64) * 0.7 + gd_noise(xf, yf, 48.0, 0x6D08u64) * 0.3
+            let mut_d = if dry > 0.52 { (dry - 0.52) / 0.26 } else { 0.0 }
+            if mut_d > 1.0 { mut_d = 1.0 }
+            let lum = 0.88 + 0.24 * h + 0.06 * (micro - 0.5)
+            // lawn sRGB base + straw patch colour, luminance-modulated
+            let lr = 0.36 + 0.16 * h
+            let lg = 0.46 + 0.18 * h
+            let lb = 0.26 + 0.10 * h
+            let sr = 0.55 + 0.08 * micro
+            let sg = 0.49 + 0.08 * micro
+            let sb = 0.33 + 0.06 * micro
+            let at = (y * GROUND_DETAIL_W + x) * 4u64
+            rgba[at] = u8_clamp((lr + (sr - lr) * mut_d) * lum * 255.0)
+            rgba[at + 1u64] = u8_clamp((lg + (sg - lg) * mut_d) * lum * 255.0)
+            rgba[at + 2u64] = u8_clamp((lb + (sb - lb) * mut_d) * lum * 255.0)
+            rgba[at + 3u64] = 255u8
+            x += 1u64
+        }
+        y += 1u64
+    }
+    LeafAtlas { kind: ATLAS_GROUND_DETAIL_ALBEDO, w: GROUND_DETAIL_W, h: GROUND_DETAIL_H, tiles_x: 1u64, tiles_y: 1u64, rgba: rgba }
+}
+
+/// Ground detail normal tile: 512² opaque RGBA8 tangent-space normal
+/// (`n · 0.5 + 0.5`, linear, alpha 255) from the `gd_height` field via central
+/// differences (wrapped), strength 120 (mean nz ≈ 0.9: readable relief without a bumpy lawn). Upload with `srgb = false`.
+pub fn atlas_ground_detail_normal() -> LeafAtlas {
+    let n = GROUND_DETAIL_W * GROUND_DETAIL_H
+    let rgba = buf_new(GROUND_DETAIL_W, GROUND_DETAIL_H, 255u8)
+    let hs = Vec.with_capacity<f64>(n)
+    let i0 = 0u64
+    while i0 < n {
+        hs.push(gd_height((i0 % GROUND_DETAIL_W).to_f64(), (i0 / GROUND_DETAIL_W).to_f64()))
+        i0 += 1u64
+    }
+    let k = 120.0
+    let y = 0u64
+    while y < GROUND_DETAIL_H {
+        let x = 0u64
+        while x < GROUND_DETAIL_W {
+            let xm = if x == 0u64 { GROUND_DETAIL_W - 1u64 } else { x - 1u64 }
+            let xp = if x + 1u64 == GROUND_DETAIL_W { 0u64 } else { x + 1u64 }
+            let ym = if y == 0u64 { GROUND_DETAIL_H - 1u64 } else { y - 1u64 }
+            let yp = if y + 1u64 == GROUND_DETAIL_H { 0u64 } else { y + 1u64 }
+            let dx = hs[y * GROUND_DETAIL_W + xp] - hs[y * GROUND_DETAIL_W + xm]
+            let dy = hs[yp * GROUND_DETAIL_W + x] - hs[ym * GROUND_DETAIL_W + x]
+            let nx = -dx * k
+            let ny = -dy * k
+            let nz = 1.0
+            let nl = std.f64.sqrt(nx * nx + ny * ny + nz * nz)
+            let at = (y * GROUND_DETAIL_W + x) * 4u64
+            rgba[at] = u8_clamp((nx / nl * 0.5 + 0.5) * 255.0)
+            rgba[at + 1u64] = u8_clamp((ny / nl * 0.5 + 0.5) * 255.0)
+            rgba[at + 2u64] = u8_clamp((nz / nl * 0.5 + 0.5) * 255.0)
+            rgba[at + 3u64] = 255u8
+            x += 1u64
+        }
+        y += 1u64
+    }
+    LeafAtlas { kind: ATLAS_GROUND_DETAIL_NORMAL, w: GROUND_DETAIL_W, h: GROUND_DETAIL_H, tiles_x: 1u64, tiles_y: 1u64, rgba: rgba }
+}
+
+/// PNG export of the ground detail albedo tile (fixture / asset bake).
+pub fn ground_detail_albedo_png() -> Vec<u8> {
+    let a = atlas_ground_detail_albedo()
+    png.encode(png.Image { w: a.w, h: a.h, rgba: a.rgba.clone() })
+}
+
+/// PNG export of the ground detail normal tile (fixture / asset bake).
+pub fn ground_detail_normal_png() -> Vec<u8> {
+    let a = atlas_ground_detail_normal()
+    png.encode(png.Image { w: a.w, h: a.h, rgba: a.rgba.clone() })
+}
+
+/// Bytes for the v1.1 ground detail pair (albedo + normal, decoded RGBA8).
+pub fn ground_detail_memory_bytes() -> u64 {
+    GROUND_DETAIL_W * GROUND_DETAIL_H * 4u64 * 2u64
+}
+
+/// v1.1 texture budget: `texture_memory_total()` (the v1.0 palette, frozen for
+/// the v1.0 fixture) plus the ground detail pair (+2 MiB decoded).
+pub fn texture_memory_total_v11() -> u64 {
+    texture_memory_total() + ground_detail_memory_bytes()
 }
 
 /// PNG-encodes leaf/ground atlas `kind` (8-bit RGBA, straight alpha) via
@@ -1663,6 +1817,12 @@ pub fn leaf_atlas(kind: u64) -> LeafAtlas {
     }
     if kind == ATLAS_SHRUB_DRY {
         return dry_shrub_atlas()
+    }
+    if kind == ATLAS_GROUND_DETAIL_ALBEDO {
+        return atlas_ground_detail_albedo()
+    }
+    if kind == ATLAS_GROUND_DETAIL_NORMAL {
+        return atlas_ground_detail_normal()
     }
     let k = if kind < ATLAS_COUNT || kind == ATLAS_GRASS_BLADES { kind } else { ATLAS_BROADLEAF }
     let d = atlas_dims(k)

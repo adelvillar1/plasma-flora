@@ -398,6 +398,119 @@ priv fn emit_card_quad(
     }
 }
 
+/// v1.1 bent card styles (`CardCtx.v11_bend_style`).
+/// `CARD_BEND_FOLD` = 2 tris: the quad is folded along its A–C diagonal (B and
+/// D are pushed along the quad normal), so the two triangles sit in different
+/// planes and the card reads as a curved leaf spray at card-level cost.
+/// `CARD_BEND_CREASE` = 4 tris: a vertical crease through two extra mid-edge
+/// vertices (left/right half quads), a stronger taco bend at twice the card
+/// cost (halves the card count inside a fixed tri budget).
+pub const CARD_BEND_FOLD: u64 = 0u64
+pub const CARD_BEND_CREASE: u64 = 1u64
+
+/// Inward (toward the crown centre) weight in v1.1 card shading normals:
+/// `n = nq · (1 − k) + (−outward) · k`, normalised. Inward-facing normals let
+/// a low/behind sun light the canopy through `leaf_transmission` / the
+/// backlight floor instead of reading as a black core when seen against the
+/// sun. 0.45 is a mixed bias (measured inward ratio 0.78 on the shipped hero
+/// builds, gate > 0.25): a fully inward 1.0 normal would shade the sun-facing
+/// side of the canopy from behind. Geometry, UVs and winding are unchanged.
+pub const CARD_NORMAL_INWARD: f64 = 0.45
+
+/// Blend a card normal toward the **inward** (crown-centre) direction for one
+/// vertex (v1.1 backlight rule; inverse of `card_vertex_normal`).
+priv fn card_vertex_normal_inward(pos: geom.Vec3, crown_c: geom.Vec3, nq: geom.Vec3, inward_k: f64) -> geom.Vec3 {
+    let od = pos.sub(crown_c)
+    let ol = od.length()
+    if ol < 1.0e-4 { return nq }
+    let o = od.scale(1.0 / ol)
+    let nn = nq.scale(1.0 - inward_k).sub(o.scale(inward_k))
+    let nl = nn.length()
+    if nl < 1.0e-6 { nq } else { nn.scale(1.0 / nl) }
+}
+
+/// Emits one **bent 3D-oriented** leaf card (v1.1): the flat quad of
+/// `emit_card_quad` folded toward the viewer along its diagonal
+/// (`CARD_BEND_FOLD`, 2 tris / 4 verts) or along a vertical mid crease
+/// (`CARD_BEND_CREASE`, 4 tris / 6 verts), with per-vertex normals blended
+/// **inward** toward the crown centre (`inward_k`). `bend_k` is the fold depth
+/// as a fraction of the card size (0 = flat, 0.5 = deep V). UVs are the same
+/// tile rectangle as the flat card (the crease adds the two mid-edge UVs at
+/// s = 0.5). Winding follows the outward rule of the flat emitter.
+priv fn emit_card_quad_bent(
+    mut m: MeshBuf,
+    center: geom.Vec3, axis: geom.Vec3, side: geom.Vec3, size: f64,
+    atlas: u64, tile: u64, rot: u64, flip: bool,
+    crown_c: geom.Vec3, bend_k: f64, inward_k: f64, style: u64
+) -> () {
+    let hh = size * 0.5
+    let a = axis.scale(hh)
+    let u = side.scale(hh)
+    let pa = center.sub(u).sub(a)
+    let pb = center.add(u).sub(a)
+    let pc = center.add(u).add(a)
+    let pd = center.sub(u).add(a)
+    let nraw = pb.sub(pa).cross(pc.sub(pa))
+    if nraw.length() < 1.0e-9 { return }
+    let nr = nraw.normalize()
+    let oc = center.sub(crown_c)
+    let outward = if oc.length() < 1.0e-4 { v3(0.0, 1.0, 0.0) } else { oc.normalize() }
+    let flip_w = nr.dot(outward) < 0.0
+    let nq = if flip_w { nr.scale(-1.0) } else { nr }
+    let bend = size * (if bend_k < 0.0 { 0.0 } else { bend_k })
+    let uva = atlas_tile_uv(atlas, tile, 0.0, 1.0, rot, flip)
+    let uvb = atlas_tile_uv(atlas, tile, 1.0, 1.0, rot, flip)
+    let uvc = atlas_tile_uv(atlas, tile, 1.0, 0.0, rot, flip)
+    let uvd = atlas_tile_uv(atlas, tile, 0.0, 0.0, rot, flip)
+    let nva = card_vertex_normal_inward(pa, crown_c, nq, inward_k)
+    let nvb = card_vertex_normal_inward(pb, crown_c, nq, inward_k)
+    let nvc = card_vertex_normal_inward(pc, crown_c, nq, inward_k)
+    let nvd = card_vertex_normal_inward(pd, crown_c, nq, inward_k)
+    if style == CARD_BEND_CREASE {
+        // Vertical mid crease: bottom/top mid-edge verts pushed along nq.
+        let m0 = pa.add(pb).scale(0.5).add(nq.scale(bend))
+        let m1 = pd.add(pc).scale(0.5).add(nq.scale(bend))
+        let uvm0 = atlas_tile_uv(atlas, tile, 0.5, 1.0, rot, flip)
+        let uvm1 = atlas_tile_uv(atlas, tile, 0.5, 0.0, rot, flip)
+        let nvm0 = card_vertex_normal_inward(m0, crown_c, nq, inward_k)
+        let nvm1 = card_vertex_normal_inward(m1, crown_c, nq, inward_k)
+        let ia = m.vertex(pa.x.to_f32(), pa.y.to_f32(), pa.z.to_f32(), nva.x.to_f32(), nva.y.to_f32(), nva.z.to_f32(), uva[0], uva[1])
+        let ib = m.vertex(pb.x.to_f32(), pb.y.to_f32(), pb.z.to_f32(), nvb.x.to_f32(), nvb.y.to_f32(), nvb.z.to_f32(), uvb[0], uvb[1])
+        let ic = m.vertex(pc.x.to_f32(), pc.y.to_f32(), pc.z.to_f32(), nvc.x.to_f32(), nvc.y.to_f32(), nvc.z.to_f32(), uvc[0], uvc[1])
+        let id = m.vertex(pd.x.to_f32(), pd.y.to_f32(), pd.z.to_f32(), nvd.x.to_f32(), nvd.y.to_f32(), nvd.z.to_f32(), uvd[0], uvd[1])
+        let i0 = m.vertex(m0.x.to_f32(), m0.y.to_f32(), m0.z.to_f32(), nvm0.x.to_f32(), nvm0.y.to_f32(), nvm0.z.to_f32(), uvm0[0], uvm0[1])
+        let i1 = m.vertex(m1.x.to_f32(), m1.y.to_f32(), m1.z.to_f32(), nvm1.x.to_f32(), nvm1.y.to_f32(), nvm1.z.to_f32(), uvm1[0], uvm1[1])
+        if flip_w {
+            m.indices.push(ia); m.indices.push(i0); m.indices.push(i1)
+            m.indices.push(ia); m.indices.push(i1); m.indices.push(id)
+            m.indices.push(i0); m.indices.push(ib); m.indices.push(ic)
+            m.indices.push(i0); m.indices.push(ic); m.indices.push(i1)
+        } else {
+            m.indices.push(ia); m.indices.push(i1); m.indices.push(i0)
+            m.indices.push(ia); m.indices.push(id); m.indices.push(i1)
+            m.indices.push(i0); m.indices.push(ic); m.indices.push(ib)
+            m.indices.push(i0); m.indices.push(i1); m.indices.push(ic)
+        }
+        return
+    }
+    // Fold along the A–C diagonal: push B and D along the quad normal.
+    let pb2 = pb.add(nq.scale(bend))
+    let pd2 = pd.add(nq.scale(bend))
+    let nvb2 = card_vertex_normal_inward(pb2, crown_c, nq, inward_k)
+    let nvd2 = card_vertex_normal_inward(pd2, crown_c, nq, inward_k)
+    let ia = m.vertex(pa.x.to_f32(), pa.y.to_f32(), pa.z.to_f32(), nva.x.to_f32(), nva.y.to_f32(), nva.z.to_f32(), uva[0], uva[1])
+    let ib = m.vertex(pb2.x.to_f32(), pb2.y.to_f32(), pb2.z.to_f32(), nvb2.x.to_f32(), nvb2.y.to_f32(), nvb2.z.to_f32(), uvb[0], uvb[1])
+    let ic = m.vertex(pc.x.to_f32(), pc.y.to_f32(), pc.z.to_f32(), nvc.x.to_f32(), nvc.y.to_f32(), nvc.z.to_f32(), uvc[0], uvc[1])
+    let id = m.vertex(pd2.x.to_f32(), pd2.y.to_f32(), pd2.z.to_f32(), nvd2.x.to_f32(), nvd2.y.to_f32(), nvd2.z.to_f32(), uvd[0], uvd[1])
+    if flip_w {
+        m.indices.push(ia); m.indices.push(ic); m.indices.push(ib)
+        m.indices.push(ia); m.indices.push(id); m.indices.push(ic)
+    } else {
+        m.indices.push(ia); m.indices.push(ib); m.indices.push(ic)
+        m.indices.push(ia); m.indices.push(ic); m.indices.push(id)
+    }
+}
+
 /// Internal builder state shared by the v4 recipes.
 priv struct CardCtx {
     pub bands: Vec<MeshBuf>
@@ -433,10 +546,18 @@ priv struct CardCtx {
     /// v0.9 hero two-scale: multiplier for every `hero_big_every`-th card (1 = off).
     pub hero_big_k: f64
     pub hero_big_every: u64
+    /// v1.1 hero: emit **bent** cards with inward normals (off = flat card).
+    pub v11: bool
+    /// v1.1 hero: fold depth as a fraction of card size (0.18 default).
+    pub v11_bend: f64
+    /// v1.1 hero: `CARD_BEND_FOLD` (2 tris) or `CARD_BEND_CREASE` (4 tris).
+    pub v11_style: u64
+    /// v1.1 hero: inward weight of the shading normal (`CARD_NORMAL_INWARD`).
+    pub v11_inward: f64
 }
 
 priv fn card_ctx_new(atlas: u64, crown_c: geom.Vec3, move track: AnchorTrack, size_k: f64) -> CardCtx {
-    CardCtx { bands: card_bands_new(), track: track, atlas: atlas, crown_c: crown_c, size_k: size_k, floor_y: 0.0, skip_below_y: 0.0, count_k: 1.0, lacy: false, twig_all: false, single_card: false, hero: false, twig_cap_hero: 0u64, hero_big_k: 1.0, hero_big_every: 0u64 }
+    CardCtx { bands: card_bands_new(), track: track, atlas: atlas, crown_c: crown_c, size_k: size_k, floor_y: 0.0, skip_below_y: 0.0, count_k: 1.0, lacy: false, twig_all: false, single_card: false, hero: false, twig_cap_hero: 0u64, hero_big_k: 1.0, hero_big_every: 0u64, v11: false, v11_bend: 0.0, v11_style: CARD_BEND_FOLD, v11_inward: CARD_NORMAL_INWARD }
 }
 
 /// Random card axis: biased upward with up to `tilt_max` radians of tilt.

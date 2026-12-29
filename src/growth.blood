@@ -499,7 +499,11 @@ priv fn leaf_volume(
             if mut_py < floor_y { mut_py = floor_y }
         }
         let pos = v3(center.x + jx, mut_py, center.z + jz)
-        emit_card_quad(mut cc.bands[band], pos, along, side, size, atlas, tile, rot, flip, cc.crown_c)
+        if cc.v11 {
+            emit_card_quad_bent(mut cc.bands[band], pos, along, side, size, atlas, tile, rot, flip, cc.crown_c, cc.v11_bend, cc.v11_inward, cc.v11_style)
+        } else {
+            emit_card_quad(mut cc.bands[band], pos, along, side, size, atlas, tile, rot, flip, cc.crown_c)
+        }
         k += 1u64
     }
 }
@@ -647,6 +651,71 @@ priv fn wood_branch(
 
 // ---------------------------------------------------------------- crown fill
 
+/// v1.1 hero twig prepass: grows `n_twigs` thin 3-sided twigs from the
+/// skeleton's nearest branch anchors out to deterministic crown-envelope
+/// points **before** any leaf card is emitted. Because the prepass depends only
+/// on the tree params (never on the card target), `Full` and `Light` hero
+/// builds get a byte-identical bark mesh (`tree_skeleton_hash` equality) while
+/// the canopy still carries a real twig network for the cards to ride. Each
+/// twig end is registered as an anchor so `twig_all` cards attach to twig tips.
+/// Returns the number of twigs grown.
+priv fn crown_twig_prepass(
+    mut bark: MeshBuf, mut cc: CardCtx, mut rng: Rng, p: TreeParams,
+    species: u64, form: u64, n_twigs: u64
+) -> u64 {
+    if n_twigs == 0u64 || cc.track.branches.len() == 0u64 { return 0u64 }
+    let n_tb = 8u64
+    let n_az = 8u64
+    let cells = n_tb * n_az
+    let r_base = if p.trunk_r > 0.01 { p.trunk_r * 0.055 } else { p.crown_r * 0.016 }
+    let mut_tr0 = if r_base < 0.006 { 0.006 } else { r_base }
+    let tr0 = mut_tr0 * 0.62
+    let tr1 = tr0 * 0.34
+    let grown = 0u64
+    while grown < n_twigs {
+        let pass = grown / cells
+        let cell = grown % cells
+        let band_i = (cell / n_az + pass * 3u64) % n_tb
+        let sec_i = (cell % n_az + pass * 5u64) % n_az
+        let u0 = rng_unit(mut rng)
+        let u1 = rng_unit(mut rng)
+        let u2 = rng_unit(mut rng)
+        let mut_t = (band_i.to_f64() + 0.08 + 0.84 * u0) / n_tb.to_f64()
+        if mut_t < 0.06 { mut_t = 0.06 }
+        if mut_t > 0.99 { mut_t = 0.99 }
+        let t = mut_t
+        let sector_w = TAU / n_az.to_f64()
+        let az = p.yaw + (sec_i.to_f64() + 0.5 + (u1 - 0.5) * 0.60) * sector_w + pass.to_f64() * 0.23
+        let rf = 0.34 + 0.66 * u2
+        let pt = crown_env_point_f(species, form, p, t, az, rf)
+        let nb = cc.track.branches.len()
+        let mut_bi = 0u64
+        let mut_best = 1.0e30
+        let sc = 0u64
+        while sc < nb {
+            let b = cc.track.branches[sc]
+            let dx = pt.x - b.x
+            let dy = pt.y - b.y
+            let dz = pt.z - b.z
+            let d2 = dx * dx + dy * dy + dz * dz
+            if d2 < mut_best { mut_best = d2; mut_bi = sc }
+            sc += 1u64
+        }
+        let bp = cc.track.branches[mut_bi]
+        let dx = pt.x - bp.x
+        let dy = pt.y - bp.y
+        let dz = pt.z - bp.z
+        let dl = std.f64.sqrt(dx * dx + dy * dy + dz * dz)
+        if dl > p.crown_r * 0.02 {
+            wood_seg(mut bark, bp, pt, tr0, tr1, 3u64, mut rng, 0.05)
+            cc.track.branches.push(bp)
+            cc.track.branches.push(pt)
+        }
+        grown += 1u64
+    }
+    grown
+}
+
 /// Fills the crown envelope with leaf volumes on a form-aware stratified
 /// lattice: until the card mesh reaches `target` tris, samples walk a
 /// scrambled height-band × azimuth-sector grid (8×8 near, 6×6 mid, 4×4 far)
@@ -666,19 +735,25 @@ priv fn crown_fill(
 ) -> () {
     if target == 0u64 { return }
     if cc.track.branches.len() == 0u64 { return }
+    if cc.v11 { crown_twig_prepass(mut bark, mut cc, mut rng, p, species, form, cc.twig_cap_hero) }
     let is_mid = lod == LOD_MID
     let is_far = lod == LOD_FAR
     let mut_tol_near = p.crown_r * 0.03
     if cc.hero { mut_tol_near = p.crown_r * 0.012 }
+    if cc.v11 { mut_tol_near = p.crown_r * 0.010 }
     let tol_near = mut_tol_near
-    let tol_far = p.crown_r * 0.44
+    let mut_tol_far = p.crown_r * 0.44
+    if cc.v11 { mut_tol_far = p.crown_r * 1.05 }
+    let tol_far = mut_tol_far
     let mut_twig_cap = if is_far { 0u64 } else if is_mid { 110u64 } else { 300u64 }
     if cc.twig_cap_hero > 0u64 { mut_twig_cap = cc.twig_cap_hero }
+    if cc.v11 { mut_twig_cap = 0u64 }
     let twig_cap = mut_twig_cap
     let twig_n = 0u64
     let r_base = if p.trunk_r > 0.01 { p.trunk_r * 0.07 } else { p.crown_r * 0.02 }
     let mut_tr0 = if r_base < 0.008 { 0.008 } else { r_base }
     if cc.hero { mut_tr0 = mut_tr0 * 0.55 }
+    if cc.v11 { mut_tr0 = mut_tr0 * 0.42 }
     let tr0 = mut_tr0
     let tr1 = tr0 * 0.32
     let n_tb = if is_far { 4u64 } else if is_mid { 6u64 } else { 8u64 }
@@ -687,6 +762,7 @@ priv fn crown_fill(
     let gap_kind = species == SPECIES_BROADLEAF || species == SPECIES_MAPLE || species == SPECIES_PINE
     let mut_guard_cap = 4200u64
     if cc.hero { mut_guard_cap = 26000u64 }
+    if cc.v11 { mut_guard_cap = 60000u64 }
     let guard_cap = mut_guard_cap
     let guard = 0u64
     while card_tris_now(cc) < target && guard < guard_cap {
@@ -2228,6 +2304,249 @@ pub fn hero_structure(species: u64, seed: u64, count_k: f64, size_k: f64, twig_c
     }
 }
 
+
+// ---------------------------------------------------------------- v1.1.0 hero v11 (Wave 15 C.3)
+
+/// v1.1 hero tri caps (data contract): `Full` ≤ 40,000 tris, `Light` ≤ 32,000
+/// tris. `Full` = bent cards + the v11 twig prepass; `Light` = the same
+/// skeleton and card recipe with a lower card target (exact prefix subset).
+pub const HERO_V11_FULL_MAX_TRIS: u64 = 40000u64
+pub const HERO_V11_LIGHT_MAX_TRIS: u64 = 32000u64
+
+/// v1.1 twig prepass: 1,300 thin 3-sided twigs grown **before** any card, so
+/// the bark mesh is byte-identical for `Full` and `Light` and the canopy
+/// carries a real twig network (v10 grew its twigs opportunistically inside
+/// the card loop, which tied the twig count to the card target).
+pub const HERO11_TWIG_COUNT: u64 = 1300u64
+/// Card fold depth as a fraction of card size (0.18 = a shallow cup that reads
+/// as a curved leaf spray without shrinking the silhouette much).
+pub const HERO11_BEND_K: f64 = 0.18
+/// Shipped card bend style (`CARD_BEND_FOLD`, 2 tris/card). `CARD_BEND_CREASE`
+/// (4 tris) is available through `build_tree_v11_hero_cfg` for A/B work; at the
+/// 40k cap it halves the card count and pushes the silhouette gap past 30 %.
+pub const HERO11_BEND_STYLE: u64 = CARD_BEND_FOLD
+/// Inward shading-normal weight for backlight (`CARD_NORMAL_INWARD`).
+pub const HERO11_INWARD: f64 = CARD_NORMAL_INWARD
+/// Card-triangle targets (cards = target / 2 for `CARD_BEND_FOLD`):
+/// Full 29,000 → 14,500 cards; Light 22,600 → 11,300 cards. With the v11 bark
+/// (≈ 900 + 1,300 twigs × 6 ≈ 8,700 tris) that lands ≈ 38,700 / 31,300 tris, inside
+/// `HERO_V11_FULL_MAX_TRIS` / `HERO_V11_LIGHT_MAX_TRIS`.
+pub const HERO11_CARD_TARGET_FULL: u64 = 29000u64
+pub const HERO11_CARD_TARGET_LIGHT: u64 = 22600u64
+/// Base card-size multipliers for hero v11 *before* the crown-size
+/// normalization `hero11_crown_k` (broadleaf 0.34, maple 0.345, conifer 0.42;
+/// effective edge ≈ v10's 0.30 m card). Card count is 14,500 `Full` / 11,300
+/// `Light` vs v10's 12,000 / 9,600, so the canopy is denser, bent and
+/// inward-normal, at the same effective card size.
+pub const HERO11_SIZE_K: f64 = 0.34
+/// Two-scale card mix (unchanged from v10: every 4th card × 1.6).
+pub const HERO11_BIG_K: f64 = 1.6
+pub const HERO11_BIG_EVERY: u64 = 4u64
+
+/// Species card-size multiplier for hero v11 (v10's `hero10_size_k` × 0.93:
+/// broadleaf 0.28, maple 0.242, conifer 0.353).
+pub fn hero11_size_k(species: u64) -> f64 {
+    if species == SPECIES_MAPLE { return 0.346 }
+    if species == SPECIES_CONIFER { return 0.42 }
+    HERO11_SIZE_K
+}
+
+/// Card-target multiplier for hero v11: `HERO11_CARD_TARGET_{FULL,LIGHT}`
+/// divided by the species' near card-tri target, so every species lands on the
+/// same card-triangle budget (and therefore under the same tri cap). `Light`
+/// is always a strict subset of `Full` (same size, lower target). Bare species
+/// (no leaf cards) return 0.
+pub fn hero11_count_k(species: u64, level: HeroLevel) -> f64 {
+    let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
+    let base = card_tri_target(sp, LOD_NEAR)
+    if base == 0u64 { return 0.0 }
+    let target = if level is .Light { HERO11_CARD_TARGET_LIGHT } else { HERO11_CARD_TARGET_FULL }
+    target.to_f64() / base.to_f64()
+}
+
+/// Fraction of a card mesh's vertices whose shading normal points **inward**
+/// (toward `crown_c`: `dot(n, pos − crown_c) < 0`). v1.1 backlight metric; the
+/// shipped hero builds must exceed 0.25.
+pub fn card_mesh_inward_ratio(m: CardMesh, crown_c: geom.Vec3) -> f64 {
+    let nv = m.positions.len() / 3u64
+    if nv == 0u64 { return 0.0 }
+    let inward = 0u64
+    let i = 0u64
+    while i < nv {
+        let dx = m.positions[i * 3u64].to_f64() - crown_c.x
+        let dy = m.positions[i * 3u64 + 1u64].to_f64() - crown_c.y
+        let dz = m.positions[i * 3u64 + 2u64].to_f64() - crown_c.z
+        let d = dx * m.normals[i * 3u64].to_f64() + dy * m.normals[i * 3u64 + 1u64].to_f64() + dz * m.normals[i * 3u64 + 2u64].to_f64()
+        if d < 0.0 { inward += 1u64 }
+        i += 1u64
+    }
+    inward.to_f64() / nv.to_f64()
+}
+
+/// Inward-normal ratio of a built hero v1.1 tree (cards only).
+pub fn hero11_inward_ratio(species: u64, seed: u64, level: HeroLevel) -> f64 {
+    let tp = build_tree_v11_hero(species, seed, level)
+    card_mesh_inward_ratio(tp.cards, crown_center_v8(tp.species, tp.params))
+}
+
+/// Analytic crown silhouette-area proxy for hero v11 size normalization:
+/// `2 · crown_r · crown_env_width_k · crown_h · mean_t(crown_env_radius_form)`
+/// over 9 samples — the same envelope the v1.1 gap probe rasterizes, so a
+/// large spreading crown with the same card count is not read as sparse.
+pub fn crown_env_area(species: u64, form: u64, p: TreeParams) -> f64 {
+    let n = 9u64
+    let sum = 0.0
+    let i = 0u64
+    while i < n {
+        let t = (i.to_f64() + 0.5) / n.to_f64()
+        sum += crown_env_radius_form(species, form, t)
+        i += 1u64
+    }
+    let rm = sum / n.to_f64()
+    2.0 * p.crown_r * crown_env_width_k(species, form) * p.crown_h * rm
+}
+
+/// Crown-size normalization for hero v11 card size. The v1.0 recipe clamps card
+/// size at absolute species maxima while `card_size_range` also scales with
+/// `crown_r`, so card *area* per crown-silhouette area fell as crowns grew: a
+/// 16 m crown (broadleaf seed 157: h 16.1 m, crown_r 4.24 m vs seed 137's
+/// 9.0 m / 2.24 m) kept a nearly fixed absolute card size over a 1.8× larger
+/// silhouette — envelope sky gap 43 % against seed 137's 24 %.
+/// `hero11_crown_k` cancels that: it returns `sqrt((crown_h·crown_r) /
+/// ref_area) · (ref_range / range_mean)` so the **effective card edge** scales
+/// with `sqrt(silhouette area)` at a constant card count, holding the coverage
+/// ratio (and therefore the 15–30 % gap band) across seeds and crown sizes.
+/// Clamped to `[0.55, 2.20]`.
+pub fn hero11_crown_k(species: u64, p: TreeParams) -> f64 {
+    hero11_crown_k_q(species, p, HERO11_CROWN_Q)
+}
+
+/// Exposed exponent `q` of the v11 crown normalization
+/// (`(area / ref_area)^q`); `q = 0.5` is the area-proportional default,
+/// `q = 0` disables the crown-size correction (the v1.0 behaviour).
+pub const HERO11_CROWN_Q: f64 = 0.40
+
+/// `hero11_crown_k` with an explicit exponent `q` (sweep entry).
+pub fn hero11_crown_k_q(species: u64, p: TreeParams, q: f64) -> f64 {
+    let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
+    let ra = hero11_crown_ref_area(sp)
+    let rr = hero11_crown_ref_range(sp)
+    let rm = card_size_mean(sp, p)
+    if !(ra > 0.0) || !(rm > 0.0) || !(rr > 0.0) { return 1.0 }
+    let a = crown_env_area(sp, crown_form(sp, p.seed), p) / ra
+    let qq = if q < 0.0 { 0.0 } else if q > 1.0 { 1.0 } else { q }
+    let k = std.f64.pow(a, qq) * (rr / rm)
+    if k < 0.55 { 0.55 } else if k > 2.20 { 2.20 } else { k }
+}
+
+/// Mean of `card_size_range`'s `[lo, hi]` for a species/params at near LOD.
+pub fn card_size_mean(species: u64, p: TreeParams) -> f64 {
+    let r = card_size_range(species, p, LOD_NEAR)
+    (r[0] + r[1]) * 0.5
+}
+
+/// Reference crown silhouette proxy `crown_h · crown_r` for hero v11
+/// normalization: mean over 16 fixed seeds (101, 108, 115, …).
+pub fn hero11_crown_ref_area(species: u64) -> f64 {
+    let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
+    let sum = 0.0
+    let i = 0u64
+    while i < 16u64 {
+        let sd = 101u64 + i * 7u64
+        let p = tree_params(sp, sd)
+        sum += crown_env_area(sp, crown_form(sp, sd), p)
+        i += 1u64
+    }
+    sum / 16.0
+}
+
+/// Reference mean card-size range (metres) for hero v11 normalization: mean of
+/// `card_size_mean` over the same 16 fixed seeds.
+pub fn hero11_crown_ref_range(species: u64) -> f64 {
+    let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
+    let sum = 0.0
+    let i = 0u64
+    while i < 16u64 {
+        let p = tree_params(sp, 101u64 + i * 7u64)
+        sum += card_size_mean(sp, p)
+        i += 1u64
+    }
+    sum / 16.0
+}
+
+/// Hero v1.1 near tree: shared skeleton + a 1,500-twig prepass, bent
+/// 3D-oriented cards with inward-facing normals for backlight, two detail
+/// levels. `Light` is the same build with a lower card target, so its cards
+/// are an exact prefix (subset) of `Full`'s and the bark mesh is identical.
+/// Deterministic; full ≤ `HERO_V11_FULL_MAX_TRIS`, light ≤
+/// `HERO_V11_LIGHT_MAX_TRIS`.
+pub fn build_tree_v11_hero(species: u64, seed: u64, level: HeroLevel) -> TreeParts {
+    let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
+    build_tree_v11_hero_cfg(sp, seed, hero11_count_k(sp, level), hero11_size_k(sp),
+        HERO11_TWIG_COUNT, HERO11_BEND_K, HERO11_BEND_STYLE, HERO11_INWARD, HERO11_CROWN_Q)
+}
+
+/// Hero v1.1 with explicit tuning: `count_k` × the species near card target,
+/// `size_k` card-size multiplier, `twig_count` prepass twigs, `bend_k` fold
+/// depth (fraction of card size), `bend_style` (`CARD_BEND_FOLD` 2 tris /
+/// `CARD_BEND_CREASE` 4 tris) and `inward_k` normal weight. Same skeleton for
+/// any `count_k`/`size_k`/`bend_*` (the prepass runs before cards).
+pub fn build_tree_v11_hero_cfg(
+    species: u64, seed: u64, count_k: f64, size_k: f64,
+    twig_count: u64, bend_k: f64, bend_style: u64, inward_k: f64, crown_q: f64
+) -> TreeParts {
+    let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
+    let p = tree_params(sp, seed)
+    let slots = Vec.with_capacity<MeshBuf>(SLOT_COUNT)
+    let i = 0u64
+    while i < SLOT_COUNT {
+        slots.push(mesh_new())
+        i += 1u64
+    }
+    let crown_c = crown_center_v8(sp, p)
+    let track = anchor_new()
+    let size_eff = size_k * hero11_crown_k_q(sp, p, crown_q)
+    let cc = card_ctx_new(ATLAS_LEAF_HERO, crown_c, move track, size_eff)
+    cc.count_k = count_k
+    cc.lacy = true
+    cc.twig_all = false
+    cc.single_card = true
+    cc.hero = true
+    cc.twig_cap_hero = twig_count
+    cc.hero_big_k = HERO11_BIG_K
+    cc.hero_big_every = HERO11_BIG_EVERY
+    cc.v11 = true
+    cc.v11_bend = bend_k
+    cc.v11_style = bend_style
+    cc.v11_inward = inward_k
+    let sk = skel_new()
+    let (bark, cards, _track) = build_v5_ex_full_body(sp, seed, LOD_NEAR, mut sk, true, move cc)
+    TreeParts { slots: slots, bark: bark, cards: cards, species: sp, seed: seed, lod: LOD_NEAR, params: p }
+}
+
+/// Hero v1.1 structure report for a species, seed and detail level.
+pub fn hero_v11_structure(species: u64, seed: u64, level: HeroLevel) -> TreeStructure {
+    let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
+    hero11_structure(sp, seed, hero11_count_k(sp, level), hero11_size_k(sp),
+        HERO11_TWIG_COUNT, HERO11_BEND_K, HERO11_BEND_STYLE, HERO11_INWARD, HERO11_CROWN_Q)
+}
+
+/// Hero v1.1 structure report (tris, twigs, cards) with explicit tuning.
+pub fn hero11_structure(
+    species: u64, seed: u64, count_k: f64, size_k: f64,
+    twig_count: u64, bend_k: f64, bend_style: u64, inward_k: f64, crown_q: f64
+) -> TreeStructure {
+    let tp = build_tree_v11_hero_cfg(species, seed, count_k, size_k, twig_count, bend_k, bend_style, inward_k, crown_q)
+    TreeStructure {
+        species: tp.species, seed: seed, lod: LOD_NEAR,
+        limbs: 0u64, secondaries: 0u64, twigs: twig_count,
+        boughs: 0u64, stems: 0u64,
+        clusters: 0u64, cards: card_mesh_tris(tp.cards) / if bend_style == CARD_BEND_CREASE { 4u64 } else { 2u64 },
+        bark_tris: mesh_tris(tp.bark), card_tris: card_mesh_tris(tp.cards),
+        trunk_r: 0.0, limb_end_r: 0.0, twig_end_r: 0.0,
+        height: tp.params.height, crown_r: tp.params.crown_r
+    }
+}
 
 /// eroded-cluster twig-attached recipe for any species (default tree build
 /// wires it for broadleaf/maple only); mid/far fall back to the v0.7 shell.

@@ -353,12 +353,18 @@ pub fn blade_clump_low_mesh(seed: u64, segments: u64) -> ClumpMesh {
 /// Low clump with caller-tuned ring radius and height scale (e.g. 0.18 m
 /// radius, h_k 0.65 for short lawn tufts). Tri count is unchanged.
 pub fn blade_clump_low_mesh_ex(seed: u64, segments: u64, ring_r: f64, h_k: f64) -> ClumpMesh {
+    blade_clump_low_mesh_n(seed, segments, ring_r, h_k, LOW_BLADE_COUNT)
+}
+
+/// Low clump with an explicit blade count (v1.1 sward band: `blades = 4` →
+/// **8 tris / 16 verts** at 1 segment, half the cost of the 8-blade clump).
+pub fn blade_clump_low_mesh_n(seed: u64, segments: u64, ring_r: f64, h_k: f64, blades: u64) -> ClumpMesh {
     let segs = if segments <= 1u64 { 1u64 } else { 2u64 }
     let r = rng_new(seed_mix(seed, 0x0B12A0E0u64 + segs * 13u64))
     let height = grass_clump_height(seed, 0u64) * h_k
     let m = mesh_new()
     let az0 = rng_unit(mut r) * TAU
-    let n = LOW_BLADE_COUNT
+    let n = if blades < 1u64 { 1u64 } else if blades > 16u64 { 16u64 } else { blades }
     let nrows = segs + 1u64
     let bi = 0u64
     while bi < n {
@@ -450,6 +456,14 @@ pub fn blade_clump_low_mesh_ex(seed: u64, segments: u64, ring_r: f64, h_k: f64) 
 pub fn blade_clump_mesh16(seed: u64) -> ClumpMesh {
     blade_clump_low_mesh(seed, 1u64)
 }
+
+/// Four-blade **8-tri** low clump for the v1.1 sward band (`SWARD_BAND_*`):
+/// half the triangles of `blade_clump_mesh16`, same atlas and base-at-0 rule.
+pub fn blade_clump_mesh8(seed: u64) -> ClumpMesh {
+    blade_clump_low_mesh_n(seed, 1u64, 0.075 + 0.035 * hash_unit(seed, 0x0B12A0E0u64, 3u64), 1.0, 4u64)
+}
+
+pub fn blade_clump8_tris(seed: u64) -> u64 { let _ = seed; 8u64 }
 
 pub fn blade_clump16_tris(seed: u64) -> u64 { let _ = seed; LOW_CLUMP_TRIS_1SEG }
 pub fn blade_clump16_verts(seed: u64) -> u64 { let _ = seed; LOW_CLUMP_VERTS_1SEG }

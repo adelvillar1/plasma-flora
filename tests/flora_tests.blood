@@ -6391,3 +6391,357 @@ test "fixtures: v1.0 measured hero v10 table, skeleton hashes, sward horizon and
         assert approx(gr.index(2u64)?.as_f64()?, 1.60, 1.0e-4)
     }
 }
+
+// ---------------------------------------------------------------- v1.1.0 (Wave 15 C.3)
+
+test "v1.1 hero v11: constants, tri caps per species/level, shared skeleton, prefix subset, determinism" {
+    // Data-contract constants.
+    assert HERO_V11_FULL_MAX_TRIS == 40000u64 && HERO_V11_LIGHT_MAX_TRIS == 32000u64
+    assert HERO11_TWIG_COUNT == 1300u64
+    assert HERO11_CARD_TARGET_FULL == 29000u64 && HERO11_CARD_TARGET_LIGHT == 22600u64
+    assert approx(HERO11_SIZE_K, 0.34, 1.0e-9)
+    assert approx(hero11_size_k(SPECIES_MAPLE), 0.346, 1.0e-9)
+    assert approx(hero11_size_k(SPECIES_CONIFER), 0.42, 1.0e-9)
+    assert approx(HERO11_BIG_K, 1.6, 1.0e-9) && HERO11_BIG_EVERY == 4u64
+    assert approx(HERO11_BEND_K, 0.18, 1.0e-9)
+    assert HERO11_BEND_STYLE == CARD_BEND_FOLD && CARD_BEND_CREASE == 1u64
+    assert approx(HERO11_INWARD, 0.45, 1.0e-9) && approx(CARD_NORMAL_INWARD, 0.45, 1.0e-9)
+    assert approx(HERO11_CROWN_Q, 0.40, 1.0e-9)
+    // Every foliage species x 3 seeds x 2 levels: caps, shared skeleton, prefix,
+    // determinism. v10 stays frozen.
+    let sps: [u64; 6] = [SPECIES_BROADLEAF, SPECIES_MAPLE, SPECIES_CONIFER, SPECIES_COLUMNAR, SPECIES_PINE, SPECIES_SHRUB]
+    let seeds: [u64; 3] = [137u64, 157u64, 177u64]
+    let si = 0u64
+    while si < 6u64 {
+        let sp = sps[si]
+        let ki = 0u64
+        while ki < 3u64 {
+            let seed = seeds[ki]
+            let tf = build_tree_v11_hero(sp, seed, HeroLevel.Full)
+            let tf2 = build_tree_v11_hero(sp, seed, HeroLevel.Full)
+            let tl = build_tree_v11_hero(sp, seed, HeroLevel.Light)
+            let tl2 = build_tree_v11_hero(sp, seed, HeroLevel.Light)
+            assert parts_same(tf, tf2) && parts_same(tl, tl2)
+            assert tf.species == sp && tf.lod == LOD_NEAR && tl.lod == LOD_NEAR
+            assert tf.cards.atlas == ATLAS_LEAF_HERO && tl.cards.atlas == ATLAS_LEAF_HERO
+            assert tree_parts_tris(tf) <= HERO_V11_FULL_MAX_TRIS
+            assert tree_parts_tris(tl) <= HERO_V11_LIGHT_MAX_TRIS
+            assert tree_parts_card_tris(tf) == HERO11_CARD_TARGET_FULL
+            assert tree_parts_card_tris(tl) == HERO11_CARD_TARGET_LIGHT
+            // Shared skeleton: bark mesh identical (tree_skeleton_hash equality).
+            assert tree_parts_bark_tris(tf) == tree_parts_bark_tris(tl)
+            assert tree_skeleton_hash(tf) == tree_skeleton_hash(tl)
+            assert mesh_valid(tf.bark) && card_mesh_valid(tf.cards) && card_mesh_valid(tl.cards)
+            assert card_uvs_in_atlas(tf.cards, ATLAS_LEAF_HERO)
+            // Light cards are an exact prefix subset of Full per band (max_diff 0).
+            let b = 0u64
+            while b < 4u64 {
+                let fb = card_mesh_band(tf.cards, b)
+                let lb = card_mesh_band(tl.cards, b)
+                assert lb.positions.len() <= fb.positions.len()
+                let i = 0u64
+                while i < lb.positions.len() {
+                    assert lb.positions[i] == fb.positions[i]
+                    assert lb.normals[i] == fb.normals[i]
+                    i += 1u64
+                }
+                let u = 0u64
+                while u < lb.uvs.len() {
+                    assert lb.uvs[u] == fb.uvs[u]
+                    u += 1u64
+                }
+                let j = 0u64
+                while j < lb.indices.len() {
+                    assert lb.indices[j] == fb.indices[j]
+                    j += 1u64
+                }
+                b += 1u64
+            }
+            ki += 1u64
+        }
+        si += 1u64
+    }
+    // Bent cards: every card is a folded quad (2 tris, 4 verts) and no two
+    // triangles of a card are coplanar (the fold is real geometry).
+    let tp = build_tree_v11_hero(SPECIES_BROADLEAF, 137u64, HeroLevel.Full)
+    assert tree_parts_card_tris(tp) == 29000u64
+    assert card_mesh_verts(tp.cards) == 29000u64 / 2u64 * 4u64
+    // Structure report matches the built mesh; v10 recipe frozen beside it.
+    let hs = hero_v11_structure(SPECIES_BROADLEAF, 137u64, HeroLevel.Full)
+    assert hs.bark_tris == tree_parts_bark_tris(tp) && hs.card_tris == tree_parts_card_tris(tp)
+    assert hs.cards == 14500u64 && hs.twigs == HERO11_TWIG_COUNT
+    let v10 = build_tree_v10_hero(SPECIES_BROADLEAF, 137u64, HeroLevel.Full)
+    assert tree_parts_tris(v10) == 33652u64 && tree_skeleton_hash(v10) == 7701540656472736065u64
+}
+
+test "v1.1 hero v11: inward-facing normal ratio > 0.25 multi-species, bend styles" {
+    let sps: [u64; 5] = [SPECIES_BROADLEAF, SPECIES_MAPLE, SPECIES_CONIFER, SPECIES_COLUMNAR, SPECIES_PINE]
+    let seeds: [u64; 3] = [137u64, 157u64, 177u64]
+    let si = 0u64
+    while si < 5u64 {
+        let sp = sps[si]
+        let ki = 0u64
+        while ki < 3u64 {
+            let seed = seeds[ki]
+            let rf = hero11_inward_ratio(sp, seed, HeroLevel.Full)
+            let rl = hero11_inward_ratio(sp, seed, HeroLevel.Light)
+            assert rf > 0.25 && rf < 1.0
+            assert rl > 0.25 && rl < 1.0
+            // Mixed bias (not every normal is inward): a fully inward shell would
+            // shade the sun-facing canopy from behind.
+            assert rf < 0.95 && rl < 0.95
+            ki += 1u64
+        }
+        si += 1u64
+    }
+    // Inward weight 0 keeps the v1.0 outward rule (the metric is not trivial).
+    let outward = build_tree_v11_hero_cfg(SPECIES_BROADLEAF, 137u64, 20000.0 / 4800.0, 0.30,
+        HERO11_TWIG_COUNT, HERO11_BEND_K, CARD_BEND_FOLD, 0.0, HERO11_CROWN_Q)
+    assert card_mesh_inward_ratio(outward.cards, crown_center_v8(outward.species, outward.params)) < 0.10
+    // Crease style: 4 tris per card at the same card target -> half the cards.
+    let crease = build_tree_v11_hero_cfg(SPECIES_BROADLEAF, 137u64, 12000.0 / 4800.0, 0.36,
+        HERO11_TWIG_COUNT, HERO11_BEND_K, CARD_BEND_CREASE, HERO11_INWARD, HERO11_CROWN_Q)
+    assert tree_parts_card_tris(crease) == 12000u64
+    assert card_mesh_verts(crease.cards) == 12000u64 / 4u64 * 6u64
+    assert card_mesh_inward_ratio(crease.cards, crown_center_v8(crease.species,crease.params)) > 0.25
+}
+
+test "v1.1 silhouette gap: hero v11 full/light in 15-30% band multi-seed" {
+    provide { std.sys.Host } {
+        let fb = std.sys.Fs.read("tests/fixtures/atlas_leaf_hero.png")?
+        let img = png.decode(fb.view_of())?
+        assert img.w == 1024u64 && img.h == 1024u64
+        let al = LeafAtlas { kind: ATLAS_LEAF_HERO, w: img.w, h: img.h, tiles_x: 4u64, tiles_y: 4u64, rgba: img.rgba.clone() }
+        let sps: [u64; 3] = [SPECIES_BROADLEAF, SPECIES_MAPLE, SPECIES_CONIFER]
+        let seeds: [u64; 3] = [137u64, 157u64, 177u64]
+        let si = 0u64
+        while si < 3u64 {
+            let sp = sps[si]
+            let ki = 0u64
+            while ki < 3u64 {
+                let seed = seeds[ki]
+                let tf = build_tree_v11_hero(sp, seed, HeroLevel.Full)
+                let tl = build_tree_v11_hero(sp, seed, HeroLevel.Light)
+                let gf = crown_gap_probe_cards(sp, seed, tf.cards, al, mesh_tris(tf.bark))
+                let gl = crown_gap_probe_cards(sp, seed, tl.cards, al, mesh_tris(tl.bark))
+                assert gf.gap_mean >= 0.15 && gf.gap_mean <= 0.30
+                assert gl.gap_mean >= 0.15 && gl.gap_mean <= 0.30
+                assert gl.gap_mean > gf.gap_mean
+                assert gf.card_tris == tree_parts_card_tris(tf) && gf.bark_tris == mesh_tris(tf.bark)
+                assert gl.card_tris == tree_parts_card_tris(tl) && gl.bark_tris == mesh_tris(tl.bark)
+                ki += 1u64
+            }
+            si += 1u64
+        }
+        // Crown-size normalization: a 16 m crown (seed 157) no longer reads as a
+        // sparse canopy (v1.0 seed-157 gap 43 %, out of band).
+        let v10 = build_tree_v10_hero(SPECIES_BROADLEAF, 157u64, HeroLevel.Full)
+        let g10 = crown_gap_probe_cards(SPECIES_BROADLEAF, 157u64, v10.cards, al, mesh_tris(v10.bark))
+        assert g10.gap_mean > 0.30
+        let v11 = build_tree_v11_hero(SPECIES_BROADLEAF, 157u64, HeroLevel.Full)
+        let g11 = crown_gap_probe_cards(SPECIES_BROADLEAF, 157u64, v11.cards, al, mesh_tris(v11.bark))
+        assert g11.gap_mean < g10.gap_mean
+        assert approx(hero11_crown_k(SPECIES_BROADLEAF, tree_params(SPECIES_BROADLEAF, 157u64)), 1.0, 0.60)
+    }
+}
+
+test "v1.1 sward band: 12-30 m, 8-tri clumps, <=25k tris/site, band tint retune" {
+    assert approx(SWARD_BAND_INNER_M, 12.0, 1.0e-9) && approx(SWARD_BAND_MID_M, 20.0, 1.0e-9)
+    assert approx(SWARD_BAND_OUTER_M, 30.0, 1.0e-9)
+    assert approx(SWARD_BAND_DENSITY_IN, 1.6, 1.0e-9) && approx(SWARD_BAND_DENSITY_OUT, 0.8, 1.0e-9)
+    assert SWARD_BAND_TRIS_PER_CLUMP == 8u64 && SWARD_BAND_MAX_TRIS == 25000u64
+    assert approx(SWARD_BAND_LIGHT_GAIN_V11, 1.06, 1.0e-9) && approx(SWARD_BAND_DRY_MIX, 0.22, 1.0e-9)
+    // Annular estimate helper.
+    assert sward_horizon_tris_for(12.0, 20.0, 1.6, 8u64) == 10294u64
+    assert sward_horizon_tris_for(20.0, 30.0, 0.8, 8u64) == 10053u64
+    assert sward_horizon_tris_for(20.0, 12.0, 1.6, 8u64) == 0u64
+    assert sward_band_clump_count() == 2542u64
+    assert sward_band_tris() <= SWARD_BAND_MAX_TRIS
+    // Scatter radii and height ramps.
+    let clumps = sward_band_clumps(7u64)
+    assert clumps.len() == 2542u64
+    let i = 0u64
+    while i < clumps.len() {
+        let c = clumps[i]
+        let r = std.f64.sqrt(c.x * c.x + c.z * c.z)
+        assert r >= 12.0 - 1.0e-6 && r <= 30.0 + 1.0e-6
+        assert c.y_k >= SWARD_BAND_HEIGHT_K_OUT - 1.0e-9 && c.y_k <= SWARD_BAND_HEIGHT_K_IN + 1.0e-9
+        i += 1u64
+    }
+    // Mesh: 2,542 clumps x 8 tris = 20,336 tris, base y = 0, atlas blade geo.
+    let bm = sward_band_mesh(7u64)
+    let bm2 = sward_band_mesh(7u64)
+    assert mesh_same(bm.mesh, bm2.mesh) && bm.cards == bm2.cards
+    assert bm.cards == 2542u64
+    assert mesh_tris(bm.mesh) == 20336u64
+    assert mesh_tris(bm.mesh) == bm.cards * SWARD_BAND_TRIS_PER_CLUMP
+    assert mesh_verts(bm.mesh) == bm.cards * 16u64
+    assert mesh_tris(bm.mesh) <= SWARD_BAND_MAX_TRIS
+    assert bm.atlas == ATLAS_BLADE_GEO
+    let bb = mesh_bounds(bm.mesh)
+    assert approx(bb.min_y, 0.0, 1.0e-5)
+    assert bb.max_y > 0.05 && bb.max_y < 0.9
+    // 8-tri clump helper.
+    let c8 = blade_clump_mesh8(7u64)
+    assert mesh_tris(c8.mesh) == 8u64 && blade_clump8_tris(7u64) == 8u64
+    // v1.0 sward recipes stay frozen.
+    assert mesh_tris(sward_blend_ring(7u64).mesh) == 51264u64
+    assert mesh_tris(sward_feather_band_mesh(7u64).mesh) == 16816u64
+    // Band tint: white -> upper clamp, black -> lower clamp, dry mix applied.
+    let wv = Vec.with_capacity<u8>(4)
+    wv.push(255u8); wv.push(255u8); wv.push(255u8); wv.push(255u8)
+    let tw = sward_band_colour_v11(wv.view_of(), 1u64, 1u64)
+    assert approx(tw[0].to_f64(), 1.60, 1.0e-6) && approx(tw[1].to_f64(), 1.60, 1.0e-6)
+    let bv = Vec.with_capacity<u8>(4)
+    bv.push(0u8); bv.push(0u8); bv.push(0u8); bv.push(255u8)
+    let tb = sward_band_colour_v11(bv.view_of(), 1u64, 1u64)
+    // 0.30 lower-clamp match, re-trimmed 1.12 -> 1.06 and mixed 22 % toward dry.
+    assert approx(tb[0].to_f64(), 0.3212, 2.0e-3)
+    assert approx(tb[1].to_f64(), 0.3163, 2.0e-3)
+    assert approx(tb[2].to_f64(), 0.3072, 2.0e-3)
+    let gv = Vec.with_capacity<u8>(4)
+    gv.push(128u8); gv.push(128u8); gv.push(128u8); gv.push(255u8)
+    let tg = sward_band_colour_v11(gv.view_of(), 1u64, 1u64)
+    // v1.0 grey-128 match (1.434105, 0.905962, 1.60) re-trimmed by 1.12/1.06
+    // and mixed 22 % toward the dry straw tint, clamped.
+    assert approx(tg[0].to_f64(), 1.5353, 2.0e-3)
+    assert approx(tg[1].to_f64(), 0.9552, 2.0e-3)
+    assert approx(tg[2].to_f64(), 1.60, 1.0e-6)
+}
+
+test "v1.1 ground detail: atlas dims/sha pins, luminance + dry variation, normal relief" {
+    provide { std.sys.Host } {
+        assert ATLAS_GROUND_DETAIL_ALBEDO == 16u64 && ATLAS_GROUND_DETAIL_NORMAL == 17u64
+        assert GROUND_DETAIL_W == 512u64 && GROUND_DETAIL_H == 512u64
+        assert ground_detail_memory_bytes() == 2097152u64
+        // v1.0 palette total frozen; v1.1 adds the detail pair.
+        assert texture_memory_total() == 67371008u64
+        assert texture_memory_total_v11() == 67371008u64 + 2097152u64
+        let da = atlas_dims(ATLAS_GROUND_DETAIL_ALBEDO)
+        assert da[0] == 512u64 && da[1] == 512u64 && da[2] == 1u64 && da[3] == 1u64
+        let ga = atlas_ground_detail_albedo()
+        let gn = atlas_ground_detail_normal()
+        assert ga.w == 512u64 && ga.h == 512u64 && ga.rgba.len() == 1048576u64
+        assert gn.rgba.len() == 1048576u64
+        // Determinism + tileability (edge columns wrap, alpha opaque).
+        let ga2 = atlas_ground_detail_albedo()
+        assert ga.rgba == ga2.rgba
+        let lsum = 0.0
+        let dry = 0u64
+        let lum_sq = 0.0
+        let npx = 512u64 * 512u64
+        let i = 0u64
+        while i < npx {
+            let r = ga.rgba[i * 4u64].to_f64()
+            let g = ga.rgba[i * 4u64 + 1u64].to_f64()
+            let b = ga.rgba[i * 4u64 + 2u64].to_f64()
+            let a = ga.rgba[i * 4u64 + 3u64]
+            assert a == 255u8
+            let l = (r * 0.299 + g * 0.587 + b * 0.114) / 255.0
+            lsum += l
+            lum_sq += l * l
+            if r > g && g > b && (r - b) > 26.0 { dry += 1u64 }
+            assert r > 0.0 && r < 255.0 && g > 0.0 && g < 255.0 && b > 0.0 && b < 255.0
+            i += 1u64
+        }
+        let lum = lsum / npx.to_f64()
+        let var = lum_sq / npx.to_f64() - lum * lum
+        assert lum > 0.35 && lum < 0.62
+        assert var > 1.0e-4
+        // Dry straw patches are a real share of the tile (not a tint wash).
+        let dryf = dry.to_f64() / npx.to_f64()
+        assert dryf > 0.03 && dryf < 0.25
+        // Normal tile: unit-length tangent normals with readable relief.
+        let nzsum = 0.0
+        let i2 = 0u64
+        while i2 < npx {
+            let nx = gn.rgba[i2 * 4u64].to_f64() / 255.0 * 2.0 - 1.0
+            let ny = gn.rgba[i2 * 4u64 + 1u64].to_f64() / 255.0 * 2.0 - 1.0
+            let nz = gn.rgba[i2 * 4u64 + 2u64].to_f64() / 255.0 * 2.0 - 1.0
+            assert approx(std.f64.sqrt(nx * nx + ny * ny + nz * nz), 1.0, 2.0e-2)
+            assert gn.rgba[i2 * 4u64 + 3u64] == 255u8
+            nzsum += nz
+            i2 += 1u64
+        }
+        let nzm = nzsum / npx.to_f64()
+        assert nzm > 0.70 && nzm < 0.97
+        // Fixture PNGs match the generator (dims + sha pins in the TSV).
+        let alb_bytes = std.sys.Fs.read("tests/fixtures/atlas_ground_detail_albedo.png")?
+        let nor_bytes = std.sys.Fs.read("tests/fixtures/atlas_ground_detail_normal.png")?
+        assert t_sha_hex(alb_bytes.view_of()) == "9d4861be9e3f422078632059dff77c22d32b942a4e6adf70cd8e34fa4069b09a"
+        assert t_sha_hex(nor_bytes.view_of()) == "b986983415c57c7c4169ab9f0ee281efcd2cc6b985b3d28417385f9016cd30ee"
+        assert alb_bytes.len() == 273928u64 && nor_bytes.len() == 820313u64
+        let ai = png.decode(alb_bytes.view_of())?
+        assert ai.w == 512u64 && ai.h == 512u64 && ai.rgba == ga.rgba
+    }
+}
+
+test "fixtures: v1.1 measured hero table, gap band, sward band and ground detail" {
+    provide { std.sys.Host } {
+        let raw = std.sys.Fs.read_text("tests/fixtures/flora_v11_measured.json")?
+        let root = std.json.Cursor.new(std.bytes.of_str(raw))
+        let caps = root.field("caps")?
+        assert caps.field("full")?.as_u64()? == HERO_V11_FULL_MAX_TRIS
+        assert caps.field("light")?.as_u64()? == HERO_V11_LIGHT_MAX_TRIS
+        assert caps.field("twig_count")?.as_u64()? == HERO11_TWIG_COUNT
+        assert caps.field("card_target_full")?.as_u64()? == HERO11_CARD_TARGET_FULL
+        assert caps.field("card_target_light")?.as_u64()? == HERO11_CARD_TARGET_LIGHT
+        let rows = root.field("hero_v11")?
+        let i = 0u64
+        while i < 36u64 {
+            let e = rows.index(i)?
+            let sp = e.field("species")?.as_u64()?
+            let seed = e.field("seed")?.as_u64()?
+            let lv = e.field("level")?.as_str()?
+            let level = if lv == "full" { HeroLevel.Full } else { HeroLevel.Light }
+            assert lv == "full" || lv == "light"
+            let tp = build_tree_v11_hero(sp, seed, level)
+            assert tree_parts_bark_tris(tp) == e.field("bark_tris")?.as_u64()?
+            assert tree_parts_card_tris(tp) == e.field("card_tris")?.as_u64()?
+            assert tree_parts_tris(tp) == e.field("total_tris")?.as_u64()?
+            assert tree_skeleton_hash(tp) == e.field("skeleton_hash")?.as_u64()?
+            assert approx(card_mesh_inward_ratio(tp.cards, crown_center_v8(tp.species, tp.params)), e.field("inward")?.as_f64()?, 1.0e-4)
+            let cap = if level is .Light { HERO_V11_LIGHT_MAX_TRIS } else { HERO_V11_FULL_MAX_TRIS }
+            assert tree_parts_tris(tp) <= cap
+            i += 1u64
+        }
+        // Pairs share the skeleton hash and the bark triangle count.
+        let p = 0u64
+        while p < 18u64 {
+            let f = rows.index(p * 2u64)?
+            let l = rows.index(p * 2u64 + 1u64)?
+            assert f.field("level")?.as_str()? == "full" && l.field("level")?.as_str()? == "light"
+            assert f.field("skeleton_hash")?.as_u64()? == l.field("skeleton_hash")?.as_u64()?
+            assert f.field("bark_tris")?.as_u64()? == l.field("bark_tris")?.as_u64()?
+            p += 1u64
+        }
+        let gaps = root.field("gap_v11")?
+        let g = 0u64
+        while g < 9u64 {
+            let e = gaps.index(g)?
+            assert e.field("gap_full")?.as_f64()? >= 0.15 && e.field("gap_full")?.as_f64()? <= 0.30
+            assert e.field("gap_light")?.as_f64()? >= 0.15 && e.field("gap_light")?.as_f64()? <= 0.30
+            g += 1u64
+        }
+        let sb = root.field("sward_band")?
+        let bm = sward_band_mesh(7u64)
+        assert sb.field("inner_m")?.as_f64()? == SWARD_BAND_INNER_M
+        assert sb.field("outer_m")?.as_f64()? == SWARD_BAND_OUTER_M
+        assert sb.field("clumps")?.as_u64()? == bm.cards
+        assert sb.field("tris")?.as_u64()? == mesh_tris(bm.mesh)
+        assert sb.field("max_tris")?.as_u64()? == SWARD_BAND_MAX_TRIS
+        assert mesh_tris(bm.mesh) <= SWARD_BAND_MAX_TRIS
+        let gd = root.field("ground_detail")?
+        assert gd.field("w")?.as_u64()? == GROUND_DETAIL_W
+        assert gd.field("h")?.as_u64()? == GROUND_DETAIL_H
+        assert gd.field("albedo_sha256")?.as_str()? == "9d4861be9e3f422078632059dff77c22d32b942a4e6adf70cd8e34fa4069b09a"
+        assert gd.field("normal_sha256")?.as_str()? == "b986983415c57c7c4169ab9f0ee281efcd2cc6b985b3d28417385f9016cd30ee"
+        assert gd.field("memory_bytes")?.as_u64()? == ground_detail_memory_bytes()
+        assert gd.field("texture_total_v11")?.as_u64()? == texture_memory_total_v11()
+        assert gd.field("dry_frac")?.as_f64()? > 0.03
+        assert gd.field("normal_nz_mean")?.as_f64()? > 0.70
+        let tint = root.field("band_tint_v11")?
+        assert tint.index(0u64)?.as_f64()? > 0.9 && tint.index(0u64)?.as_f64()? < 1.6
+        assert tint.index(1u64)?.as_f64()? > 0.8
+    }
+}

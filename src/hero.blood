@@ -635,6 +635,121 @@ pub fn sward_band_colour(ground_rgba: [u8], w: u64, h: u64) -> [f32; 3] {
     [cclamp_f32(tr * SWARD_BAND_LIGHT_GAIN, 0.30, 1.60), cclamp_f32(tg * SWARD_BAND_LIGHT_GAIN, 0.30, 1.60), cclamp_f32(tb * SWARD_BAND_LIGHT_GAIN, 0.30, 1.60)]
 }
 
+// ---------------------------------------------------------------- v1.1 sward band (Wave 15 C.3)
+
+/// v1.1 sward band: a **12–30 m** two-ring band of 8-tri four-blade clumps at
+/// 1.6 clumps/m² (12–20 m) and 0.8 clumps/m² (20–30 m). It replaces the v1.0
+/// pair (12–22 m ring 3.0/m² × 16 tris = 51,264 tris + 22–40 m horizon
+/// 0.3/m² = 16,816 tris, 68,080 tris/site) with a denser *near* band that
+/// costs **20,336 tris/site** (2,542 clumps × 8) — under the
+/// `SWARD_BAND_MAX_TRIS` 25k pin — because each clump is half the triangles.
+pub const SWARD_BAND_INNER_M: f64 = 12.0
+pub const SWARD_BAND_MID_M: f64 = 20.0
+pub const SWARD_BAND_OUTER_M: f64 = 30.0
+pub const SWARD_BAND_DENSITY_IN: f64 = 1.6
+pub const SWARD_BAND_DENSITY_OUT: f64 = 0.8
+pub const SWARD_BAND_SCALE_IN: f64 = 0.86
+pub const SWARD_BAND_SCALE_MID: f64 = 0.66
+pub const SWARD_BAND_SCALE_OUT: f64 = 0.48
+pub const SWARD_BAND_HEIGHT_K_IN: f64 = 0.92
+pub const SWARD_BAND_HEIGHT_K_MID: f64 = 0.62
+pub const SWARD_BAND_HEIGHT_K_OUT: f64 = 0.34
+/// Triangles per v1.1 band clump (`blade_clump_mesh8`).
+pub const SWARD_BAND_TRIS_PER_CLUMP: u64 = 8u64
+/// Per-site triangle pin for the band (clumps × 8 must stay under this).
+pub const SWARD_BAND_MAX_TRIS: u64 = 25000u64
+/// Rendered-light trim for the v1.1 band: the new ground detail tiles carry
+/// more luminance variation, so the v1.0 gain (1.12) was re-trimmed to 1.06
+/// and the band mixed 22 % toward a dry straw tint.
+pub const SWARD_BAND_LIGHT_GAIN_V11: f64 = 1.06
+pub const SWARD_BAND_DRY_MIX: f64 = 0.22
+pub const SWARD_BAND_DRY_R: f64 = 1.06
+pub const SWARD_BAND_DRY_G: f64 = 0.99
+pub const SWARD_BAND_DRY_B: f64 = 0.86
+
+/// Analytic triangle count of an annular sward ring: `π (outer² − inner²) ×
+/// density × tris_per_clump` (bad ring → 0).
+pub fn sward_horizon_tris_for(inner_m: f64, outer_m: f64, density: f64, tris_per_clump: u64) -> u64 {
+    if !(outer_m > inner_m) || !(density > 0.0) || inner_m < 0.0 { return 0u64 }
+    let area = std.f64.PI * (outer_m * outer_m - inner_m * inner_m)
+    (area * density * tris_per_clump.to_f64()).to_u64()
+}
+
+/// Clump count of the v1.1 band (12–20 m @ 1.6 + 20–30 m @ 0.8 = 2,542).
+pub fn sward_band_clump_count() -> u64 {
+    sward_blend_clump_count(SWARD_BAND_INNER_M, SWARD_BAND_MID_M, SWARD_BAND_DENSITY_IN) +
+        sward_blend_clump_count(SWARD_BAND_MID_M, SWARD_BAND_OUTER_M, SWARD_BAND_DENSITY_OUT)
+}
+
+/// Triangle count of the v1.1 band (2,542 clumps × 8 = 20,336).
+pub fn sward_band_tris() -> u64 {
+    sward_horizon_tris_for(SWARD_BAND_INNER_M, SWARD_BAND_MID_M, SWARD_BAND_DENSITY_IN, SWARD_BAND_TRIS_PER_CLUMP) +
+        sward_horizon_tris_for(SWARD_BAND_MID_M, SWARD_BAND_OUTER_M, SWARD_BAND_DENSITY_OUT, SWARD_BAND_TRIS_PER_CLUMP)
+}
+
+/// Deterministic clump scatter for the v1.1 band: the 12–20 m ring (scale
+/// 0.86 → 0.66, squash 0.92 → 0.62) followed by the 20–30 m ring (0.66 → 0.48,
+/// 0.62 → 0.34), both golden-angle, jittered yaw/scale.
+pub fn sward_band_clumps(seed: u64) -> Vec<SwardClump> {
+    let out = Vec.with_capacity<SwardClump>(sward_band_clump_count())
+    let n1 = sward_blend_clump_count(SWARD_BAND_INNER_M, SWARD_BAND_MID_M, SWARD_BAND_DENSITY_IN)
+    let inner = sward_blend_clumps(seed, SWARD_BAND_INNER_M, SWARD_BAND_MID_M, n1,
+        SWARD_BAND_SCALE_IN, SWARD_BAND_SCALE_MID, SWARD_BAND_HEIGHT_K_IN, SWARD_BAND_HEIGHT_K_MID)
+    let i = 0u64
+    while i < inner.len() {
+        out.push(inner[i])
+        i += 1u64
+    }
+    let n2 = sward_blend_clump_count(SWARD_BAND_MID_M, SWARD_BAND_OUTER_M, SWARD_BAND_DENSITY_OUT)
+    let outer = sward_blend_clumps(seed, SWARD_BAND_MID_M, SWARD_BAND_OUTER_M, n2,
+        SWARD_BAND_SCALE_MID, SWARD_BAND_SCALE_OUT, SWARD_BAND_HEIGHT_K_MID, SWARD_BAND_HEIGHT_K_OUT)
+    let j = 0u64
+    while j < outer.len() {
+        out.push(outer[j])
+        j += 1u64
+    }
+    out
+}
+
+/// v1.1 sward band as one merged mesh: 8-tri four-blade clumps on the
+/// `ATLAS_BLADE_GEO` 2×2 tiles, base y = 0, deterministic. Draw it with
+/// `MeshOpts.tint = sward_band_colour_v11(terrain_lawn_tile, w, h)` and
+/// `cast_shadow = false`.
+pub fn sward_band_mesh(seed: u64) -> ClumpMesh {
+    let dst = mesh_new()
+    let src = blade_clump_mesh8(seed)
+    let clumps = sward_band_clumps(seed)
+    let i = 0u64
+    while i < clumps.len() {
+        let c = clumps[i]
+        let tile = hash_u(seed, i + 0x60000u64, 0x7A11u64) % 4u64
+        let to = tile % 2u64
+        let tu = tile / 2u64
+        let uv_off = [to.to_f32() * 0.5f32, tu.to_f32() * 0.5f32]
+        let cy = std.f64.cos(c.yaw)
+        let sy = std.f64.sin(c.yaw)
+        append_clump_planted(mut dst, src.mesh, cy, sy, c.x, c.z, c.scale, c.scale * c.y_k, [0.0f32, 0.0f32], uv_off)
+        i += 1u64
+    }
+    ClumpMesh { mesh: dst, seed: seed, atlas: ATLAS_BLADE_GEO, kind: 0u64, cards: clumps.len(), height: blade_clump_height(seed, 0u64) }
+}
+
+/// v1.1 band tint: the v1.0 terrain-albedo match (`sward_band_colour`) with the
+/// re-trimmed gain `SWARD_BAND_LIGHT_GAIN_V11` (1.06) mixed
+/// `SWARD_BAND_DRY_MIX` (0.22) toward the dry straw tint, per channel, clamped
+/// to `[0.30, 1.60]`. Re-tuned for the v1.1 ground detail tiles (more
+/// luminance/dry variation than the flat lawn tile).
+pub fn sward_band_colour_v11(ground_rgba: [u8], w: u64, h: u64) -> [f32; 3] {
+    let base = sward_band_colour(ground_rgba, w, h)
+    let inv = SWARD_BAND_LIGHT_GAIN / SWARD_BAND_LIGHT_GAIN_V11
+    let dry: [f64; 3] = [SWARD_BAND_DRY_R, SWARD_BAND_DRY_G, SWARD_BAND_DRY_B]
+    let c = [base[0].to_f64() * inv, base[1].to_f64() * inv, base[2].to_f64() * inv]
+    let m = SWARD_BAND_DRY_MIX
+    [cclamp_f32(c[0] * (1.0 - m) + c[0] * dry[0] * m, 0.30, 1.60),
+     cclamp_f32(c[1] * (1.0 - m) + c[1] * dry[1] * m, 0.30, 1.60),
+     cclamp_f32(c[2] * (1.0 - m) + c[2] * dry[2] * m, 0.30, 1.60)]
+}
+
 priv fn cclamp_f32(x: f64, lo: f64, hi: f64) -> f32 {
     let v = if x < lo { lo } else if x > hi { hi } else { x }
     v.to_f32()

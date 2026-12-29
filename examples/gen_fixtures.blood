@@ -1374,6 +1374,100 @@ priv fn gen_measured_v10() -> str {
     out.to_str() ?? "{}\n"
 }
 
+priv fn gen_v11_textures_tsv() -> str {
+    let alb = ground_detail_albedo_png()
+    let nor = ground_detail_normal_png()
+    let tsv = std.bytes.Bytes.new()
+    tsv.push_str("name\tkind\tw\th\tbytes\tpng_bytes\tsha256\tnote\n")
+    tsv.push_str("atlas_ground_detail_albedo.png\t${ATLAS_GROUND_DETAIL_ALBEDO}\t${GROUND_DETAIL_W}\t${GROUND_DETAIL_H}\t${GROUND_DETAIL_W * GROUND_DETAIL_H * 4u64}\t${alb.len()}\t${sha_hex(alb)}\tprocedural lawn/soil detail, tileable, luminance variation + dry straw patches, sRGB, alpha 255\n")
+    tsv.push_str("atlas_ground_detail_normal.png\t${ATLAS_GROUND_DETAIL_NORMAL}\t${GROUND_DETAIL_W}\t${GROUND_DETAIL_H}\t${GROUND_DETAIL_W * GROUND_DETAIL_H * 4u64}\t${nor.len()}\t${sha_hex(nor)}\ttangent-space normal from the albedo height field (central differences, strength 120), linear, alpha 255\n")
+    tsv.to_str() ?? ""
+}
+
+priv fn gen_measured_v11(al: LeafAtlas) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\n \"provenance\": \"captured from the flora v1.1.0 hero v11 / sward band / ground detail implementation (Blood 0.0.19) by examples/gen_fixtures.blood; see tests/fixtures/NOTES.md\",\n")
+    out.push_str(" \"caps\": {\"full\": ${HERO_V11_FULL_MAX_TRIS}, \"light\": ${HERO_V11_LIGHT_MAX_TRIS}, \"twig_count\": ${HERO11_TWIG_COUNT}, \"size_k_broadleaf\": ${fmt_dec(HERO11_SIZE_K, 4)}, \"size_k_maple\": ${fmt_dec(hero11_size_k(SPECIES_MAPLE), 4)}, \"size_k_conifer\": ${fmt_dec(hero11_size_k(SPECIES_CONIFER), 4)}, \"card_target_full\": ${HERO11_CARD_TARGET_FULL}, \"card_target_light\": ${HERO11_CARD_TARGET_LIGHT}, \"bend_k\": ${fmt_dec(HERO11_BEND_K, 4)}, \"inward\": ${fmt_dec(HERO11_INWARD, 4)}, \"crown_q\": ${fmt_dec(HERO11_CROWN_Q, 4)}},\n")
+    // Hero v11: every foliage species x 3 seeds x Full/Light.
+    out.push_str(" \"hero_v11\": [\n")
+    let hsps: [u64; 6] = [SPECIES_BROADLEAF, SPECIES_MAPLE, SPECIES_CONIFER, SPECIES_COLUMNAR, SPECIES_PINE, SPECIES_SHRUB]
+    let hseeds: [u64; 3] = [137u64, 157u64, 177u64]
+    let hi = 0u64
+    let row = 0u64
+    while hi < 6u64 {
+        let sp = hsps[hi]
+        let hk = 0u64
+        while hk < 3u64 {
+            let seed = hseeds[hk]
+            let tf = build_tree_v11_hero(sp, seed, HeroLevel.Full)
+            let tl = build_tree_v11_hero(sp, seed, HeroLevel.Light)
+            let cc = crown_center_v8(tf.species, tf.params)
+            let inf = card_mesh_inward_ratio(tf.cards, cc)
+            let inl = card_mesh_inward_ratio(tl.cards, cc)
+            out.push_str("  {\"species\": ${sp}, \"seed\": ${seed}, \"level\": \"full\", \"bark_tris\": ${tree_parts_bark_tris(tf)}, \"card_tris\": ${tree_parts_card_tris(tf)}, \"total_tris\": ${tree_parts_tris(tf)}, \"skeleton_hash\": ${tree_skeleton_hash(tf)}, \"inward\": ${fmt_dec(inf, 6)}}")
+            row += 1u64
+            out.push_str(",\n")
+            out.push_str("  {\"species\": ${sp}, \"seed\": ${seed}, \"level\": \"light\", \"bark_tris\": ${tree_parts_bark_tris(tl)}, \"card_tris\": ${tree_parts_card_tris(tl)}, \"total_tris\": ${tree_parts_tris(tl)}, \"skeleton_hash\": ${tree_skeleton_hash(tl)}, \"inward\": ${fmt_dec(inl, 6)}}")
+            row += 1u64
+            if row < 36u64 { out.push_str(",\n") } else { out.push_str("\n") }
+            hk += 1u64
+        }
+        hi += 1u64
+    }
+    out.push_str(" ],\n")
+    // Silhouette gap (needs the baked hero atlas decoded from the fixture).
+    out.push_str(" \"gap_v11\": [\n")
+    let gsps: [u64; 3] = [SPECIES_BROADLEAF, SPECIES_MAPLE, SPECIES_CONIFER]
+    let gi = 0u64
+    let grow = 0u64
+    while gi < 3u64 {
+        let sp = gsps[gi]
+        let gk = 0u64
+        while gk < 3u64 {
+            let seed = hseeds[gk]
+            let tf = build_tree_v11_hero(sp, seed, HeroLevel.Full)
+            let tl = build_tree_v11_hero(sp, seed, HeroLevel.Light)
+            let gf = crown_gap_probe_cards(sp, seed, tf.cards, al, mesh_tris(tf.bark))
+            let gl = crown_gap_probe_cards(sp, seed, tl.cards, al, mesh_tris(tl.bark))
+            out.push_str("  {\"species\": ${sp}, \"seed\": ${seed}, \"gap_full\": ${fmt_dec(gf.gap_mean, 6)}, \"gap_light\": ${fmt_dec(gl.gap_mean, 6)}, \"cov_full\": ${fmt_dec(gf.coverage_mean, 6)}}")
+            grow += 1u64
+            if grow < 9u64 { out.push_str(",\n") } else { out.push_str("\n") }
+            gk += 1u64
+        }
+        gi += 1u64
+    }
+    out.push_str(" ],\n")
+    // Sward band + ground detail.
+    let bm = sward_band_mesh(7u64)
+    let ga = atlas_ground_detail_albedo()
+    let gn = atlas_ground_detail_normal()
+    let alb = ground_detail_albedo_png()
+    let nor = ground_detail_normal_png()
+    let npx = GROUND_DETAIL_W * GROUND_DETAIL_H
+    let lsum = 0.0
+    let dry = 0u64
+    let i3 = 0u64
+    while i3 < npx {
+        let r = ga.rgba[i3 * 4u64].to_f64()
+        let g = ga.rgba[i3 * 4u64 + 1u64].to_f64()
+        let bl = ga.rgba[i3 * 4u64 + 2u64].to_f64()
+        lsum += (r * 0.299 + g * 0.587 + bl * 0.114) / 255.0
+        if r > g && g > bl && (r - bl) > 26.0 { dry += 1u64 }
+        i3 += 1u64
+    }
+    let nzsum = 0.0
+    let i4 = 0u64
+    while i4 < npx {
+        nzsum += gn.rgba[i4 * 4u64 + 2u64].to_f64() / 255.0
+        i4 += 1u64
+    }
+    let tint = sward_band_colour_v11(ga.rgba.view_of(), ga.w, ga.h)
+    out.push_str(" \"sward_band\": {\"inner_m\": ${fmt_dec(SWARD_BAND_INNER_M, 3)}, \"mid_m\": ${fmt_dec(SWARD_BAND_MID_M, 3)}, \"outer_m\": ${fmt_dec(SWARD_BAND_OUTER_M, 3)}, \"density_in\": ${fmt_dec(SWARD_BAND_DENSITY_IN, 4)}, \"density_out\": ${fmt_dec(SWARD_BAND_DENSITY_OUT, 4)}, \"tris_per_clump\": ${SWARD_BAND_TRIS_PER_CLUMP}, \"clumps\": ${bm.cards}, \"tris\": ${mesh_tris(bm.mesh)}, \"tris_est\": ${sward_band_tris()}, \"max_tris\": ${SWARD_BAND_MAX_TRIS}},\n")
+    out.push_str(" \"ground_detail\": {\"w\": ${ga.w}, \"h\": ${ga.h}, \"albedo_png_bytes\": ${alb.len()}, \"normal_png_bytes\": ${nor.len()}, \"albedo_sha256\": \"${sha_hex(alb)}\", \"normal_sha256\": \"${sha_hex(nor)}\", \"lum_mean\": ${fmt_dec(lsum / npx.to_f64(), 6)}, \"dry_frac\": ${fmt_dec(dry.to_f64() / npx.to_f64(), 6)}, \"normal_nz_mean\": ${fmt_dec(nzsum / npx.to_f64(), 6)}, \"memory_bytes\": ${ground_detail_memory_bytes()}, \"texture_total_v11\": ${texture_memory_total_v11()}},\n")
+    out.push_str(" \"band_tint_v11\": [${fmt_dec(tint[0].to_f64(), 6)}, ${fmt_dec(tint[1].to_f64(), 6)}, ${fmt_dec(tint[2].to_f64(), 6)}]\n}\n")
+    out.to_str() ?? "{}\n"
+}
+
 priv fn gen_v9_textures_tsv() -> str {
     let info = atlas_leaf_hero_info()
     let tsv = std.bytes.Bytes.new()
@@ -1506,6 +1600,13 @@ fn main() -> u8 {
         if !save_text("tests/fixtures/flora_v9_textures.tsv", gen_v9_textures_tsv()) { ok = false }
         if !save_text("tests/fixtures/flora_v9_measured.json", gen_measured_v9()) { ok = false }
         if !save_text("tests/fixtures/flora_v10_measured.json", gen_measured_v10()) { ok = false }
+        if !save_bytes("tests/fixtures/atlas_ground_detail_albedo.png", ground_detail_albedo_png()) { ok = false }
+        if !save_bytes("tests/fixtures/atlas_ground_detail_normal.png", ground_detail_normal_png()) { ok = false }
+        if !save_text("tests/fixtures/flora_v11_textures.tsv", gen_v11_textures_tsv()) { ok = false }
+        let hb = try { std.sys.Fs.read("tests/fixtures/atlas_leaf_hero.png") ? } catch { _ => Vec.with_capacity<u8>(0u64) }
+        let hdec = try { png.decode(hb.view_of()) ? } catch { _ => png.Image { w: 0u64, h: 0u64, rgba: Vec.with_capacity<u8>(0u64) } }
+        let hal = LeafAtlas { kind: ATLAS_LEAF_HERO, w: hdec.w, h: hdec.h, tiles_x: 4u64, tiles_y: 4u64, rgba: hdec.rgba.clone() }
+        if !save_text("tests/fixtures/flora_v11_measured.json", gen_measured_v11(hal)) { ok = false }
         if ok { say("flora fixtures written\n") } else { say("flora fixtures FAILED\n") }
         if ok { 0u8 } else { 1u8 }
     }

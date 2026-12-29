@@ -59,8 +59,20 @@ subset of Full; full 33.7–37.8k tris ≤ 40k, sky gap 23.1–26.0 %, pop 1.09 
 22–40 m at 0.3 clumps/m², 1,051 clumps / 16,816 tris, `1/r` height ramp
 0.42 → 0.231, `sward_band_colour` terrain albedo match ×1.12 gain), and
 `crown_gap_probe_cards` for the hero atlas.
+**v1.1.0** (Wave 15 C.3) adds the **hero v11 bent-card tree**
+(`build_tree_v11_hero(species, seed, level)`: a 1,300-twig *prepass* so the bark
+is byte-identical across levels, 14,500 `Full` / 11,300 `Light` **bent
+3D-oriented cards** with **inward-facing normals** for backlight, crown-size
+normalization `hero11_crown_k` that holds the 15–30 % silhouette gap across
+seeds — 37.3–37.7k / 30.9–31.3k tris, inward ratio 0.75–0.82, Light an exact
+prefix subset), the **12–30 m sward band** (`sward_band_mesh`, 8-tri four-blade
+clumps, 1.6/0.8 clumps/m², 2,542 clumps / 20,336 tris ≤ 25k/site,
+`sward_horizon_tris_for`, `sward_band_colour_v11`), and **ground detail albedo +
+normal tiles** (`ATLAS_GROUND_DETAIL_ALBEDO/NORMAL`, 512² tileable, luminance +
+dry straw variation, +2 MiB). `build_tree_v10_hero` and every v1.0 sward recipe
+stay frozen.
 
-Status: **v1.0.0** (Blood 0.0.19). Pure data library: no `needs`, no failures,
+Status: **v1.1.0** (Blood 0.0.19). Pure data library: no `needs`, no failures,
 no I/O, no GPU dependency. Dependencies `geom` and `png` (`Dep { name: "geom" }`,
 `Dep { name: "png" }`). No app/sky vocabulary.
 
@@ -821,6 +833,86 @@ Spike 0V2 measured 1,051 clumps / 16,816 tris (v0.9 feather 542 / 8,672 →
 **+8,144**), band footprint 255–268 px = 0.026 % of frame, band/inner luma-std
 ratio 0.60–0.79, tint on the spike 0V lawn tile **[0.764, 0.791, 0.554]**.
 
+### v1.1.0 hero v11, sward band and ground detail
+
+**API (all in `namespace flora`; `src/growth.blood`, `src/cards.blood`,
+`src/hero.blood`, `src/blades.blood`, `src/textures.blood`):**
+
+- Hero v11 (`src/growth.blood`, `src/cards.blood`):
+  - `build_tree_v11_hero(species, seed, level: HeroLevel) -> TreeParts` —
+    `.Full` ≤ `HERO_V11_FULL_MAX_TRIS` (40,000), `.Light` ≤
+    `HERO_V11_LIGHT_MAX_TRIS` (32,000). Full = 29,000 card tris (14,500 bent
+    cards) + bark; Light = 22,600 card tris (11,300) + the *same* bark.
+  - `build_tree_v11_hero_cfg(species, seed, count_k, size_k, twig_count,
+    bend_k, bend_style, inward_k, crown_q) -> TreeParts` — tuning entry.
+  - `hero_v11_structure(...)` / `hero11_structure(...) -> TreeStructure`,
+    `hero11_inward_ratio(species, seed, level) -> f64`,
+    `card_mesh_inward_ratio(cards, crown_c) -> f64` (share of card vertices
+    whose normal points at the crown centre; shipped builds 0.75–0.82).
+  - `hero11_size_k(species)` (0.34 / 0.346 / 0.42), `hero11_count_k(species,
+    level)`, `hero11_crown_k(species, p)` / `hero11_crown_k_q(species, p, q)` /
+    `hero11_crown_ref_area` / `hero11_crown_ref_range` / `card_size_mean` /
+    `crown_env_area` — crown-size normalization (q = `HERO11_CROWN_Q` 0.40).
+  - Bent card emitters `CARD_BEND_FOLD` (2 tris, folded along the quad
+    diagonal) and `CARD_BEND_CREASE` (4 tris, vertical mid crease),
+    `CARD_NORMAL_INWARD` 0.45, `HERO11_TWIG_COUNT` 1,300, `HERO11_BEND_K` 0.18.
+  - `crown_twig_prepass(...)` (private) grows the twigs **before** any card so
+    `tree_skeleton_hash(Full) == tree_skeleton_hash(Light)` and the Light card
+    mesh is an exact prefix (`max_diff 0`).
+  - `build_tree_v10_hero` / `build_tree_v9_hero*` / `hero10_*` are frozen
+    (v1.0 fixture pins unchanged).
+- Sward band (`src/hero.blood`, `src/blades.blood`):
+  - `sward_band_mesh(seed) -> ClumpMesh` — 12–20 m at 1.6 clumps/m² + 20–30 m
+    at 0.8/m² of `blade_clump_mesh8` **8-tri four-blade** clumps (scale 0.86 →
+    0.66 → 0.48, squash 0.92 → 0.62 → 0.34), `ATLAS_BLADE_GEO` 2×2 tiles, base
+    y = 0. 2,542 clumps / 20,336 tris (pin `SWARD_BAND_MAX_TRIS` 25,000).
+  - `sward_band_clumps(seed)`, `sward_band_clump_count() -> 2542`,
+    `sward_band_tris() -> 20347` (analytic ring estimate; the mesh is 20,336),
+    `sward_horizon_tris_for(inner_m, outer_m, density, tris_per_clump) -> u64`.
+  - `sward_band_colour_v11(ground_rgba, w, h) -> [f32; 3]` — v1.0 albedo match
+    re-trimmed to `SWARD_BAND_LIGHT_GAIN_V11` 1.06 and mixed 22 %
+    (`SWARD_BAND_DRY_MIX`) toward the dry straw tint (`SWARD_BAND_DRY_R/G/B`),
+    clamped [0.30, 1.60].
+  - Constants `SWARD_BAND_INNER_M/MID_M/OUTER_M` 12/20/30,
+    `SWARD_BAND_DENSITY_IN/OUT` 1.6/0.8, `SWARD_BAND_TRIS_PER_CLUMP` 8,
+    `SWARD_BAND_MAX_TRIS` 25,000, scale/height ramps.
+  - The v1.0 radial profile (12/7/1.5 per m², 22 m), `sward_blend_ring`,
+    `sward_blend_feather_mesh` and `sward_feather_band_mesh` are frozen.
+- Ground detail (`src/textures.blood`):
+  - `ATLAS_GROUND_DETAIL_ALBEDO = 16`, `ATLAS_GROUND_DETAIL_NORMAL = 17`,
+    `GROUND_DETAIL_W/H = 512`.
+  - `atlas_ground_detail_albedo() -> LeafAtlas` (opaque, tileable, lawn/soil
+    with ±18 % luminance variation and dry straw patches; mean luma 0.478, dry
+    share 8.4 %), `atlas_ground_detail_normal() -> LeafAtlas` (tangent-space
+    normal from the same height field, mean nz 0.86), `ground_detail_albedo_png`,
+    `ground_detail_normal_png`, `ground_detail_memory_bytes()` (2,097,152).
+  - `texture_memory_total()` stays the frozen v1.0 palette (67,371,008);
+    `texture_memory_total_v11()` = that + 2 MiB.
+
+**Tri table (measured, `tests/fixtures/flora_v11_measured.json`; seeds
+137/157/177):**
+
+| Species | v11 Full (bark + cards) | v11 Light | Full gap | Light gap | inward |
+| --- | --- | --- | --- | --- | --- |
+| broadleaf 0 | 37,320 / 37,406 / 37,490 | 30,920 / 31,006 / 31,090 | 18.3–22.6 % | 22.8–27.3 % | 0.77–0.78 |
+| maple 4 | 37,523 / 37,748 / 37,450 | 31,123 / 31,348 / 31,050 | 15.1–24.6 % | 18.4–29.6 % | 0.75–0.77 |
+| conifer 1 | 37,648 / 37,496 / 37,402 | 31,248 / 31,096 / 31,002 | 18.1–21.6 % | 21.5–25.0 % | 0.82–0.82 |
+| columnar 3 / pine 2 / shrub 5 | 37.2–37.6k | 30.3–31.2k | — | — | 0.77–0.80 |
+
+Gap = `crown_gap_probe_cards` envelope sky gap on the baked hero atlas; every
+one of the nine species×seed combos sits in 15–30 % for **both** levels (v1.0
+held 24 % only at seed 137 — seeds 157/177 read 43 % / 37 %, out of band).
+Full/light bark is identical (`tree_skeleton_hash` equality per pair) and the
+light card mesh is an exact prefix subset (`max_diff 0`). Bent cards carry
+2 tris each (folded quad, 4 verts); the crease style is 4 tris / 6 verts.
+
+**App wiring.** Draw `sward_band_mesh` with `MeshOpts.tint =
+sward_band_colour_v11(terrain_lawn_tile, w, h)` and `cast_shadow = false`;
+upload the ground detail pair with mips (`albedo srgb = true`, `normal srgb =
+false`) and sample the normal as the ground detail normal slot. Hero swaps keep
+the v1.0 hysteresis (14 m out / 11 m in) — the level change is still a card
+count step on one shared skeleton.
+
 ### gpu3d v0.13.x material v3 recipe (named consumer)
 
 1. Upload atlases and bark maps once with mip options:
@@ -1378,7 +1470,12 @@ let lod = flora.lod_for_distance(35.0, 20.0, 45.0, 90.0) // .Some(flora.LOD_MID)
 ## Testing
 
 `blood check .` then `BLOOD_NO_VERDICT_CACHE=1 blood test . --release` (from
-the repo root): **78 tests** (73 v0.9 + 5 new v1.0 tests: hero v10 tri table /
+the repo root): **84 tests** (78 v1.0 + 6 new v1.1 tests: hero v11 tri caps per
+species/level + shared skeleton + prefix subset + bent-card geometry, inward
+normal ratio > 0.25 multi-species + bend styles, silhouette gap 15–30 % over
+three species × three seeds, sward band 12–30 m / 8-tri clumps / ≤ 25k pin /
+band tint, ground detail dims + sha pins + luminance/dry/normal probes, and the
+`flora_v11_measured.json` fixture — the 78 v1.0 tests below). v1.0 layer: hero v10 tri table /
 shared skeleton hash / light prefix subset, silhouette gap 15–30 % on the
 baked hero atlas, sward horizon 22–40 m counts / 1/r heights / determinism,
 band tint clamps + ground-tile reference, and the `flora_v10_measured.json`
@@ -1408,6 +1505,23 @@ branch probes, wind, materials, grass atlas/clumps/scatter/litter, batch120,
 anchors).
 
 ## Limits (see `docs/known-issues.md`)
+
+v1.1.0 limits (KI-58..KI-62): the 40k tri cap fixes the card count, so the
+"2–4× more, smaller cards" brief lands as **+21–25 % cards** at ≈ the v1.0 card
+size (14,500 vs 12,000 Full, 11,300 vs 9,600 Light) — a 4-tri crease card halves
+the count and pushes the gap past 30 %, so the shipped bent card is the 2-tri
+diagonal fold; the v1.1 canopy holds the 15–30 % gap band only with the
+`hero11_crown_k` crown-size normalization (q = 0.40, clamped 0.55–2.20) — a plain
+v1.0-style fixed size leaves seeds 157/177 at 43 %/37 %; the normalization makes
+cards on a 16 m crown ≈ 1.2× the reference absolute edge, so "smaller cards"
+holds at the reference crown, not on the largest trees; the sward band replaces
+the v1.0 12–22 m ring + 22–40 m horizon (68,080 tris) with 20,336 tris but stops
+at 30 m, so ground beyond 30 m is the terrain material's job; ground detail
+tiles are procedural (no scanned source) and `texture_memory_total()` stays the
+frozen v1.0 palette — consumers wanting the v1.1 budget must call
+`texture_memory_total_v11()`; the band tint's dry mix is calibrated on the
+procedural detail tile, not on a scanned lawn (re-trim per biome); and v11 GPU
+cost is unqualified (library-only).
 
 v1.0.0 limits (KI-53..KI-57): conifer `Light` saves little (33.1k vs 37.8k —
 bough whorls fill sparsely at k=5); the 12 m Full→Light swap is a density step
