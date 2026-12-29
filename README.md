@@ -8,7 +8,8 @@ from per-species multi-level branch skeletons (bole → scaffold limbs →
 secondary branches → twigs) wrapped in dense 3D leaf-cluster card volumes, 3
 LOD levels, 13 procedural RGBA atlases (1024²/512², RGB-dilated halo-free,
 seasonal spring/summer variants + grass/ground + dense grass-blade atlas +
-512² single-blade atlas + 512² dry sage/rabbitbrush shrub atlas) plus a standalone 256² rock
+512² single-blade atlas + 512² dry sage/rabbitbrush shrub atlas) plus the
+v0.9 baked 1024² hero leaf atlas + ORM pair, and a standalone 256² rock
 surface texture, 6 tileable 512×1024 bark
 albedo maps **plus 6 matching normal maps**, calibrated translucency/roughness/
 backlight-floor materials with a tested back-lit energy rule, per-species wind
@@ -35,8 +36,21 @@ and low-clump wind, a **512² dry sage/rabbitbrush shrub atlas**
 4,292 + deterministic `shrub_scatter_for_cell`, and **soft tree gating**
 (`soft_trees_per_ha_gated`, `trees_for_cell_gated`, `street_tree_prior`,
 `landuse_class_of`) with `scrub_eligible` / `shrubs_for_cell`.
+**v0.9.0** adds the Wave 13 vegetation line: **hero near trees** for the ≤ 25 m
+band (`build_tree_v9_hero_two_scale`, 22.2–22.9k tris over 3 species × 3
+seeds, two-scale twig cards + 760 fill-twig cap, bound to the baked CC0 scanned
+hero leaf atlas at slot `ATLAS_LEAF_HERO = 14` with ORM at slot
+`ATLAS_LEAF_HERO_ORM = 15`, +8 MiB → **64.25 MiB**), **mid LOD crown C**
+(`build_crown_c_lod(species, seed, LOD_MID, 1.0)`, tri-neutral vs v8 mid),
+**sward blend ring** (`sward_blend_mesh` / `sward_blend_ring` 12–22 m at
+3.0 clumps/m² + `sward_blend_feather_mesh` 22–26 m at 0.9/m², 59,936 tris as
+one mesh), **Golden dry cover** (`dry_tuft_mesh` 6-tri crossed quads on the
+dry shrub atlas, `dry_scatter_count(area, scrub_frac)` → 301 dry / 603 scrub
+within 80 m, `dry_tufts_mesh` merged scatter, `dry_rock_positions` / 18 rocks),
+and the **data-only seasonal tint table** (summer identity shipped; autumn/late
+marked unimplemented per spike 0V NO-GO).
 
-Status: **v0.8.0** (Blood 0.0.19). Pure data library: no `needs`, no failures,
+Status: **v0.9.0** (Blood 0.0.19). Pure data library: no `needs`, no failures,
 no I/O, no GPU dependency. Dependencies `geom` and `png` (`Dep { name: "geom" }`,
 `Dep { name: "png" }`). No app/sky vocabulary.
 
@@ -424,16 +438,29 @@ ships as the recommended one):
   58,982,400 decoded bytes) + `manifest.tsv` + `NOTES.md`. **67 tests** pass on
   a fresh workspace copy (`blood check .` + `BLOOD_NO_VERDICT_CACHE=1 blood
   test . --release`).
+- **v0.9.0 fixtures/tests/docs:** `flora_v9_measured.json` (9 hero
+  two-scale rows = 3 species × seeds 137/157/177, 3 mid crown C rows vs v8
+  mid, sward blend ring/feather/all counts+tris, dry-cover counts/rock
+  scatter/merged scatter/atlas, seasonal implemented flags + candidate
+  table, hero atlas slots/sizes/sha, texture total), `flora_v9_textures.tsv`,
+  `atlas_leaf_hero.png` (795,816 B sha `df586bcb…`), `atlas_leaf_hero_orm.png`
+  (369,819 B sha `43f3e041…`), `scripts/material_sources.json` (ambientCG
+  LeafSet004+005 CC0 1.0 zips + baked shas); `flora_v8_measured.json` only
+  updates `texture_memory_total` to 67,371,008 B (v0.8 numbers otherwise
+  frozen). `--tiles-dir` now writes the **29-PNG** bake matrix (29 PNG,
+  17,360,297 PNG bytes, 67,371,008 decoded bytes = 64.25 MiB) + `manifest.tsv`
+  + `NOTES.md`. **73 tests** pass on a fresh workspace copy (`blood check .` +
+  `BLOOD_NO_VERDICT_CACHE=1 blood test . --release`).
 
 ## Contract
 
 Everything lives in `namespace flora` (files `src/flora.blood`,
 `src/textures.blood`, `src/cards.blood`, `src/growth.blood`,
-`src/ground.blood`, `src/wind.blood`, plus the v0.7 modules
+`src/ground.blood`, `src/wind.blood`, `src/hero.blood`, plus the v0.7 modules
 `src/leaf_orm.blood`, `src/blades.blood`, `src/species_mix.blood`). Output is
 metres, +y up, local base at origin (ground y = 0). Recipe output is
-byte-deterministic for `(species, seed, lod)`; fixtures pin the v0.8.0 output
-and frozen v0.7.0/v0.6.0/v0.5.1/v0.4/v0.3 output. Textures are deterministic
+byte-deterministic for `(species, seed, lod)`; fixtures pin the v0.9.0/v0.8.0
+output and frozen v0.7.0/v0.6.0/v0.5.1/v0.4/v0.3 output. Textures are deterministic
 PNG-encodable RGBA8.
 
 ### Constants
@@ -455,6 +482,8 @@ PNG-encodable RGBA8.
 | `ATLAS_GRASS_BLADES` | 11 | Dense 512² grass-blade atlas for `grass_clump_mesh` (2×2 tiles, 4 bands, binary alpha, RGB-dilated). |
 | `ATLAS_BLADE_GEO` | 12 | 512² single-blade atlas for `blade_clump_mesh` / `blade_clump_mesh16` (2×2 tiles, 4 bands, binary alpha, RGB-dilated). |
 | `ATLAS_SHRUB_DRY` | 13 | v0.8 512² dry sage/rabbitbrush scrub atlas (2×2 tiles, derived from `ATLAS_SHRUB`, R ≥ G ≥ B, +1 MiB). |
+| `ATLAS_LEAF_HERO` | 14 | v0.9 baked 1024² 4×4 hero leaf albedo atlas (scanned ambientCG LeafSet004+005, CC0 1.0, straight alpha, RGB dilated, +4 MiB). |
+| `ATLAS_LEAF_HERO_ORM` | 15 | v0.9 baked 1024² 4×4 hero leaf ORM key (linear R AO / G roughness / B 0 / A transmission mask; companion of slot 14, +4 MiB). |
 | `BARK_BROADLEAF` … `BARK_BARE` | 0..5 | Bark keys (`BARK_MAPLE`, `BARK_CONIFER`, `BARK_PINE`, `BARK_COLUMNAR`, `BARK_BARE`). |
 | `BARK_COUNT` | 6 | Number of bark textures. |
 | `ATLAS_TILE` | 256 | Tile edge in px for every leaf/ground atlas and the rock surface. |
@@ -546,7 +575,18 @@ from `ATLAS_SHRUB` by a fixed recolor: every opaque pixel R ≥ G ≥ B, avg
 (97,90,71), mean saturation 0.266; 1,048,576 B; `dry_shrub_atlas()`,
 `dry_shrub_png()`, `dry_shrub_tint(kind, seed)` 4-kind palette with
 saturation 0.180–0.327, `dry_shrub_tint_for(seed)`, `tint_saturation`).
-`texture_memory_total()` = **58,982,400 B = 56.25 MiB**.
+v0.9 **`ATLAS_LEAF_HERO = 14`** + **`ATLAS_LEAF_HERO_ORM = 15`** are baked
+offline (not procedurally synthesized) into `tests/fixtures/atlas_leaf_hero.png`
+(795,816 B, sha256 `df586bcb…`) and `tests/fixtures/atlas_leaf_hero_orm.png`
+(369,819 B, sha256 `43f3e041…`): both 1024² 4×4 tiles, layout identical to the
+1024² leaf atlases (`tile = band + 4*variant`; `atlas_tile_rect`,
+`atlas_tile_uv`, `atlas_band_variants` work), albedo straight-alpha with 6 px
+RGB dilation, ORM linear **R = AO, G = roughness, B = 0, A = transmission
+(same channel contract as `src/leaf_orm.blood` / gpu3d `leaf_transmission`)**.
+`atlas_leaf_hero_info()`, `atlas_leaf_hero_albedo_sha256()`,
+`atlas_leaf_hero_orm_sha256()` expose the metadata; sources/licence are pinned
+in `scripts/material_sources.json` (ambientCG LeafSet004 + LeafSet005, CC0
+1.0). `texture_memory_total()` = **67,371,008 B = 64.25 MiB**.
 Dimensions: broadleaf,
 maple, conifer, broadleaf_spring are 1024² with 4×4 tiles of
 `ATLAS_TILE = 256`; ovate, pine, shrub, maple_spring, ground, grass_blades are
@@ -591,6 +631,101 @@ lighting reads coherently. PNG export: `bark_png(kind)`, `bark_normal_png(kind)`
 leaf/ground atlases, 512² grass-blade atlas = 1 MiB, standalone 256² rock =
 0.25 MiB, 6 bark albedo + 6 bark normal maps = 24 MiB). All atlases stay
 ≤1024² (no 2048² maps).
+
+### v0.9.0 hero trees, mid crown C, sward blend, dry cover and seasonal table
+
+**API (all in `namespace flora`; `src/growth.blood`, `src/hero.blood`, `src/textures.blood`):**
+
+- Hero trees (`src/growth.blood`): `HERO_CARD_TARGET_K = 3.6`,
+  `HERO_SIZE_K = 0.30`, `HERO_TWIG_CAP = 760`, `HERO_MAX_TRIS = 25000`,
+  `HERO_NEAR_BAND_M = 25.0`, `HERO_BIG_K = 2.2`, `HERO_BIG_EVERY = 4`.
+  `build_tree_v9_hero_two_scale(species, seed, count_k, size_k, twig_cap,
+  big_k, big_every) -> TreeParts` — two-scale twig cards (every `big_every`-th
+  card ×`big_k`), raised fill-twig cap, tight anchor tolerance
+  (`0.012·crown_r`), twig radius ×0.55; `build_tree_v9_hero(species, seed)` /
+  `build_tree_v9_hero_cfg(species, seed, count_k, size_k, twig_cap)` — single-
+  scale hero variants; `hero_structure(species, seed, count_k, size_k,
+  twig_cap) -> TreeStructure`. Hero cards bind `ATLAS_LEAF_HERO` (slot 14).
+- Mid LOD crown C: `build_crown_c_lod(species, seed, lod, count_k) -> CrownC` —
+  crown-C recipe at any LOD; **use `count_k = 1.0` at `LOD_MID`** (tri-neutral
+  vs v8 mid), `2.0` costs ~+1.5k tris.
+- Sward blend (`src/hero.blood`): `sward_blend_clumps(seed, inner_m, outer_m,
+  n, s_in, s_out, y_in, y_out) -> Vec<SwardClump>`, `sward_blend_mesh(...) ->
+  ClumpMesh`, `sward_blend_tris(inner_m, outer_m, density)`,
+  `sward_blend_clump_count(...)`, defaults `sward_blend_ring(seed)` (12–22 m,
+  3.0/m², scale 0.88→0.52, squash 1.0→0.42), `sward_blend_feather_mesh(seed)`
+  (22–26 m, 0.9/m², 0.52→0.34, 0.42→0.18), `sward_blend_ring_all(seed)`
+  (both in one mesh); constants `SWARD_BLEND_*` / `SWARD_FEATHER_*`.
+- Dry cover (`src/hero.blood`): `dry_tuft_mesh(seed) -> GrassTuftMesh`
+  (3 crossed quads = 6 tris, 18 verts, base y = 0, 0.32–0.58 m,
+  `ATLAS_SHRUB_DRY`), `dry_tufts_mesh(seed, positions) -> GrassTuftMesh`
+  (merged scatter, 6 tris per position), `dry_scatter_count(area_m2,
+  scrub_frac) -> u64` (`scrub_frac >= 0.15` → 0.030/m² else 0.015/m²;
+  80 m disc → **301** dry / **603** scrub), `dry_tuft_scatter_for_cell(
+  shrub_frac, dry_biome, dist_m, cap)` (0 on non-dry when no scrub),
+  `dry_tuft_positions_clustered(seed, dist_m, clusters)`,
+  `dry_tuft_positions(seed, dist_m, n)`, `DRY_BIOME_DENSITY = 0.015`,
+  `DRY_SCRUB_DENSITY = 0.030`, `dry_rock_scatter_count(area_m2)` (0.0009/m²
+  → **18** within 80 m), `dry_rock_positions(seed, dist_m, n)`,
+  `DRY_ROCK_DENSITY = 0.0009`; draw rocks with `rock_mesh(seed)` (110 tris,
+  `ATLAS_ROCK`).
+- Seasonal (`src/hero.blood`, data only): `SEASON_SUMMER/AUTUMN/LATE = 0/1/2`,
+  `seasonal_tint_implemented(season)` (true only summer), `seasonal_tint(
+  species, season)` (always identity — shipped path unchanged),
+  `seasonal_tint_table(species, season)` (0V candidate multipliers as data),
+  `seasonal_ground_tint` / `seasonal_bark_tint` (identity) and
+  `seasonal_*_tint_table` candidates.
+
+**Tri table (measured, fixture `flora_v9_measured.json`):**
+
+| Item | Tris | Notes |
+| --- | --- | --- |
+| Hero two-scale, broadleaf seeds 137/157/177 | 22,492 / 22,542 / 22,644 | bark 5,212–5,364 + cards 17,280 (≤ 25k) |
+| Hero two-scale, maple seeds 137/157/177 | 22,737 / 22,884 / 22,718 | bark 5,438–5,604 + cards 17,280 |
+| Hero two-scale, conifer seeds 137/157/177 | 22,304 / 22,176 / 22,298 | bark 5,616–5,744 + cards 16,560 |
+| Hero near band (≤ 25 m, ~4 trees) | +≈51.6k / site | 25–38 m stays crown C; never extend hero to 38 m (over +150k gate) |
+| Mid crown C `count_k 1.0` vs v8 mid | 2,437/2,453/2,445 vs 2,439/2,453/2,445 | Δ −2/0/0 (gate ±50); `count_k 2.0` +1.5k |
+| Sward blend ring 12–22 m | 3,204 clumps / 51,264 tris | analytic `sward_blend_tris` 51,270 |
+| Feather 22–26 m | 542 clumps / 8,672 tris | analytic 8,685 |
+| Combined `sward_blend_ring_all` | 3,746 clumps / 59,936 tris | one mesh, base y = 0 |
+| Dry tuft single / 301 dry / 603 scrub | 6 / 1,806 / 3,618 tris | merged mesh = 6 tris per position |
+| Dry rocks (80 m) | 18 × 110 = 1,980 tris | `rock_mesh` |
+| Site estimate res / golden | +94.5k / +102.4k | ≤ +150k gate (spike 0V) |
+
+**Atlas slots + ORM channel contract (gpu3d draw path):**
+
+| Slot | Kind | Size | PNG | Content |
+| --- | --- | --- | --- | --- |
+| 14 | `ATLAS_LEAF_HERO` | 1024² 4×4 (256 px tiles) | `atlas_leaf_hero.png` 795,816 B sha `df586bcb…` | scanned ambientCG LeafSet004+005 (CC0 1.0) leaf sprig atlas; straight alpha, RGB dilated 6 px, tile = band + 4·variant |
+| 15 | `ATLAS_LEAF_HERO_ORM` | 1024² 4×4 (256 px tiles) | `atlas_leaf_hero_orm.png` 369,819 B sha `43f3e041…` | linear **R = AO** (LeafSet AO, clamped ≥ 0.55; fallback 1 − 0.28·edge), **G = roughness** (LeafSet Roughness), **B = 0** (dielectric), **A = transmission mask** `0.22 + 0.55·opacity` ∈ [0.22, 0.77] |
+
+Hero card draws: upload the two PNGs (decoded via `imaging`) — albedo sRGB
+clamp + mips, ORM linear clamp + mips (the same bind as the species leaf ORM
+path, `leaf_orm_atlas` contract: `MeshOpts.leaf_transmission` samples ORM
+alpha). The ORM is **not** a cutout alpha (`alpha_test` uses the albedo);
+sources + sha256 + licence are pinned in `scripts/material_sources.json` and
+the committed bytes live in `tests/fixtures/` (also copied by `--tiles-dir`).
+Because the atlas is a scanned bake, `leaf_atlas(ATLAS_LEAF_HERO)` does not
+synthesize pixels; use the committed PNG/asset. Narrow 1024² atlas layout
+helpers (`atlas_tile_rect`, `atlas_tile_uv`, `atlas_band_variants`,
+`leaf_atlas_bytes`) work for slot 14.
+
+**Seasonal tint table (data only; all multipliers linear on leaf albedo):**
+
+| Species | Autumn (unimplemented) | Late (unimplemented) |
+| --- | --- | --- |
+| broadleaf | [2.10, 1.45, 0.52] | [1.95, 1.10, 0.38] |
+| maple | [2.30, 1.25, 0.42] | [2.05, 0.95, 0.32] |
+| conifer | [0.96, 0.98, 0.94] | [0.90, 0.93, 0.90] |
+| pine | [0.98, 0.98, 0.90] | [0.93, 0.93, 0.86] |
+| columnar | [1.02, 0.90, 0.58] | [0.96, 0.82, 0.52] |
+| shrub | [1.20, 1.00, 0.55] | [1.14, 0.90, 0.48] |
+
+Summer is identity; autumn/late are marked unimplemented (spike 0V NO-GO:
+2/5 vision — a green scanned atlas multiplies to olive/chartreuse, not golden
+rust; needs baked autumn atlas variants or a blend-to-colour material term).
+`seasonal_tint` returns identity for every season so consumers cannot
+accidentally ship the unimplemented path.
 
 ### gpu3d v0.13.x material v3 recipe (named consumer)
 
@@ -1148,11 +1283,13 @@ let lod = flora.lod_for_distance(35.0, 20.0, 45.0, 90.0) // .Some(flora.LOD_MID)
 
 ## Testing
 
-`blood check .` then `BLOOD_NO_VERDICT_CACHE=1 blood test .` (from the repo
-root): **53 tests** (47 from v0.5.1 updated + 6 new v0.6 tests: wind specs &
-base-at-y=0 bounds, backlight floor & peak rule, branch visibility/coverage,
-grass blade atlas + clump/litter geometry, clump scatter & 400-cap, and the v6
-measured fixtures) cover:
+`blood check .` then `BLOOD_NO_VERDICT_CACHE=1 blood test . --release` (from
+the repo root): **73 tests** (67 v0.8 + 6 new v0.9 tests: hero tree two-scale
+≤25k over three seeds + atlas slot, mid crown C count_k 1.0 tri-neutral,
+sward blend ring/feather, dry-cover counts/merged mesh/rocks, seasonal table
+implemented/data-only split, and the v9 measured + baked PNG fixtures) cover:
+v0.9 hero/mid/sward/dry/seasonal; v0.8 crown C/clump16/dry atlas/soft gating;
+and v0.7/v0.6/v0.5.1/v0.4/v0.3 frozen budgets;
 rng/hash/params/species presets; atlas generation, dimensions, padding,
 dilation/no-black-halo, band contrast, spring variants, ground atlas rooms,
 grass-blade atlas density/binary alpha/dilation; bark albedo+normal probes
@@ -1173,6 +1310,21 @@ branch probes, wind, materials, grass atlas/clumps/scatter/litter, batch120,
 anchors).
 
 ## Limits (see `docs/known-issues.md`)
+
+v0.9.0 limits (KI-45..KI-52): the hero tree still uses the crown-C skeleton
+(bare spear limbs, ribbon fork, no fine twig network outside the 760 fill
+twigs) and two-scale cards (every 4th ×2.2) read bimodal at 5 m; the hero
+atlas is a baked CC0 ambientCG LeafSet004+005 sprig atlas (17–37 % opaque per
+tile, not branch sprays) and is a committed external PNG rather than a pure
+generator; hero near band is **≤ 25 m only** (extending to 38 m pushes the res
+site over the +150k gate) and its GPU cost is not quiet-qualified (bare-rig
+estimate +0.1–0.3 ms); the sward blend ring hides but does not remove the
+22 m detail horizon on a flat synthetic ground (band/inner luma-std 0.97);
+dry tufts alone do not lift Golden Q5 to 3 (terrain v0.7 dry material is the
+binding constraint; bare-rig 2–3/5); and the seasonal autumn/late tint table
+is **data only** — autumn/late are unimplemented (2/5 vision as a linear
+multiply on the green scanned atlas; needs baked autumn atlas variants or a
+blend-to-colour material term).
 
 Card-based foliage remains cards: at hero closeup individual cards read as
 flat textured quads, crossed pairs/triples show planar facets, and leaf

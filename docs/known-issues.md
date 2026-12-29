@@ -1,3 +1,76 @@
+## Burn-down status (2026-12-28) — v0.9.0
+
+52 KI rows (KI-1..KI-52): 44 historical rows carried forward with v0.8.0
+status noted, 8 new rows (KI-45..KI-52), all accepted/documented, 0 open.
+Version v0.9.0 (Blood 0.0.19); evidence: fresh workspace copy `blood check .`
++ `BLOOD_NO_VERDICT_CACHE=1 blood test . --release` **73/73 passed**, fixtures
+`flora_v9_measured.json` / `flora_v9_textures.tsv` / `atlas_leaf_hero*.png`,
+and spike 0V scratch evidence `~/.hermes/cache/scratch/wave13-spike-0V/`
+(`SPIKE.md`, `out/bake.py`, `out/SOURCES.json`, sheets `sheet_tree_final.png`,
+`sheet_sward.png`, `sheet_dry*.png`, `sheet_seasonal.png`).
+
+### v0.9.0 rows (new: 8)
+
+- **KI-45 — Hero tree skeleton limiter at 5 m (Medium).** The v0.9 hero
+  recipe (`build_tree_v9_hero_two_scale`) keeps the crown-C growth skeleton:
+  bare spear limbs, the ribbon-like fork and no fine twig network outside the
+  760 fill twigs stay visible at 5 m (vision 3.0, foliage 3.5, vs 4.0 at 10 m
+  / 4.5 at 25 m). Recipe only densifies twig-attached cards; a finer skeleton
+  needs a growth-model change (not a card/size tune). `src/growth.blood`,
+  `src/cards.blood`; spike 0V `sheet_tree_5m.png`.
+- **KI-46 — Two-scale cards read bimodal at 5 m (Low).** Every
+  `HERO_BIG_EVERY = 4`th card is `HERO_BIG_K = 2.2`× larger; large cards next
+  to small ones read as two populations at close range. A size ramp tied to
+  twig age/level would be smoother (data exposed via the fn params).
+  `build_tree_v9_hero_two_scale`, `CardCtx.hero_big_*`; spike 0V vision.
+- **KI-47 — Sward blend detail horizon (Medium).** `sward_blend_ring` (12–22 m
+  at 3.0/m² + 22–26 m feather at 0.9/m²) softens but does not remove the 22 m
+  detail horizon on the flat synthetic rig: band/inner luma-std **0.97**
+  (gate ≤ 1.3×) passes numerically while vision still sees a boundary (Q5
+  3/5 vs 2/5); terrain v0.7 splat/macro variation must close the remaining
+  gap in-app. `src/hero.blood`; spike 0V `sheet_sward.png`.
+- **KI-48 — Dry cover Q5 depends on terrain v0.7 dry material (Medium).**
+  `dry_tuft_mesh` (6 tris, `ATLAS_SHRUB_DRY`) + `dry_tufts_mesh` give 301 dry /
+  603 scrub tufts within 80 m and 18 rocks (`dry_rock_scatter_count`), 987
+  clustered tufts = 5,922 tris + 1,980 rock tris; bare-rig vision Q5 **2–3/5**
+  (tufts read as confetti at distance, no contact shadow, foreground empty,
+  too green vs straw/sage). The Q5 ≥ 3 gate is NOT met by cover alone — the
+  terrain v0.7 dry ground set is the binding constraint. `src/hero.blood`;
+  spike 0V `sheet_dry*.png`.
+- **KI-49 — Seasonal autumn/late NO-GO as a linear tint (Medium).** A linear
+  multiply on the green scanned leaf atlas only reaches olive/chartreuse
+  (autumn 2/5, late 2/5); stronger multipliers over-brighten. The table is
+  shipped **as data only** (`seasonal_tint_table` / `seasonal_ground_tint_table`
+  / `seasonal_bark_tint_table`), `seasonal_tint_implemented` is true only for
+  summer, and `seasonal_tint` returns identity for every season. Closing it
+  needs baked autumn atlas variants or a blend-to-colour material term (gpu3d
+  change). `src/hero.blood`; spike 0V `sheet_seasonal.png`.
+- **KI-50 — Hero atlas provenance and content limits (Low).** Slot 14/15 PNGs
+  are baked offline from ambientCG **LeafSet004 + LeafSet005** (CC0 1.0, zip
+  sha256 `b9994984…` / `ac5ceba2…` in `scripts/material_sources.json`):
+  `atlas_leaf_hero.png` 1024² 4×4 795,816 B sha `df586bcb…`, ORM 369,819 B sha
+  `43f3e041…` (+8 MiB → 64.25 MiB). Tiles are 1–3-leaf sprigs (17–37 % opaque
+  per tile), not dense photographed branch sprays, so cards must carry the
+  mass; LeafSet001–003 were inspected and rejected (dull/fuzzy/compound). The
+  procedural atlas reads pale/ghostly at hero card size (2/5) — the scanned
+  atlas must ship with the hero geometry.
+- **KI-51 — Hero GPU cost not qualified; ≤ 25 m band only (Low).** Bare-rig
+  40-frame timings on a load-contended host (load1 14–27): v8 4.97 ms vs hero
+  4.62 ms (Δ inside ±0.5 ms noise; est. +0.1–0.3 ms from +51.6k near tris);
+  quiet-host ABBA owed. Hero is designed for `dist ≤ HERO_NEAR_BAND_M = 25 m`
+  (~4 trees/site): extending to the 38 m near band adds ≈ +116k tree tris and
+  pushes the res site to ≈ +159k, over the +150k gate. Site estimates res
+  +94.5k / golden +102.4k tris. `HERO_NEAR_BAND_M`; spike 0V `bench_hero.txt`.
+- **KI-52 — Hero atlas is a committed external PNG, not a pure generator;
+  mid crown C tri-neutral (Low).** Because the hero atlas is a scanned bake,
+  `leaf_atlas(ATLAS_LEAF_HERO)` does not synthesize pixels — slot metadata
+  (`atlas_leaf_hero_info`, shas, dims, UV helpers) plus committed PNG fixtures
+  are the contract; `--tiles-dir` copies the fixtures, and consumers decode via
+  `imaging`. The mid LOD recommendation is `build_crown_c_lod(species, seed,
+  LOD_MID, 1.0)` (2,437/2,453/2,445 vs v8 mid 2,439/2,453/2,445; Δ −2/0/0;
+  `count_k = 2.0` costs ≈ +1.5k/tree). `src/textures.blood`,
+  `src/growth.blood`, `tests/fixtures/atlas_leaf_hero*.png`.
+
 ## Burn-down status (2026-12-28) — v0.8.0
 
 44 KI rows (KI-1..KI-44): 38 historical rows carried forward with v0.7.0
@@ -558,3 +631,11 @@ multiple vision rounds (see `tests/fixtures/NOTES.md`).
 | KI-42 | 2026-12-28 | Low | Dry shrub atlas fixed warm recolor (mean sat 0.266); 4 dry tints 0.180–0.327; SHRUB tiers 192/1,598/4,292 (seed 211); scatter deterministic 2.4 m spacing, 480 cap, caller filters | `ATLAS_SHRUB_DRY`, `dry_shrub_*`, `SHRUB_TRIS_*`, `shrub_scatter_for_cell` | dry atlas/palette/tier/scatter tests + fixture shas + spike 0V `sheet_shrubs.png` |
 | KI-43 | 2026-12-28 | Medium | Soft gating: literal 0V formula double-counts veg-dominant cells → gated form; built tph ≥ 2; landuse bundle-derived; raw units vs app spatial counts (ind +121 raw filtered to 0) | `soft_trees_per_ha_*`, `street_tree_prior`, `trees_for_cell_gated`, `landuse_class_of` | 1,600-cell fixture test + 0V `probe_app.txt`: res 234→372, golden 269→410, chicago 0→53, ind 93→93 |
 | KI-44 | 2026-12-28 | Low | 67 tests; 27-PNG bake (16,194,662 PNG B; decoded 58,982,400 B); v7 fixture only texture total updated; app re-bake/radial sward/soft gating pending Phase 5 | fixtures `flora_v8_*`, `atlas_shrub_dry.png`, `scripts/gen_soft_sites_fixture.py` | fresh-copy `blood check` + 67/67 tests + `--tiles-dir` manifest |
+| KI-45 | 2026-12-28 | Medium | Hero 5 m skeleton limiter: bare spear limbs, ribbon fork, no fine twig network outside 760 fill twigs (vision 3.0 @5 m vs 4.0 @10 m / 4.5 @25 m) | `build_tree_v9_hero_two_scale`, `src/growth.blood` | spike 0V `SPIKE.md` + `sheet_tree_5m.png` |
+| KI-46 | 2026-12-28 | Low | Two-scale cards (every 4th ×2.2) read bimodal at 5 m; size ramp by twig age would be smoother | `HERO_BIG_K`, `HERO_BIG_EVERY`, `CardCtx.hero_big_*` | spike 0V vision rounds |
+| KI-47 | 2026-12-28 | Medium | Sward blend softens but does not hide the 22 m detail horizon on flat ground (band/inner luma-std 0.97 passes; Q5 3 vs 2; terrain splat owed) | `sward_blend_ring*`, `src/hero.blood` | spike 0V `SPIKE.md` §4 + `sheet_sward.png` |
+| KI-48 | 2026-12-28 | Medium | Dry cover alone misses Q5 gate: 301/603 tufts + 18 rocks, bare-rig 2–3/5 (confetti at distance, no contact AO); terrain v0.7 dry material binding | `dry_tuft_mesh`, `dry_tufts_mesh`, `dry_scatter_count`, `dry_rock_scatter_count` | spike 0V §5 + `sheet_dry*.png` |
+| KI-49 | 2026-12-28 | Medium | Seasonal autumn/late NO-GO as linear tint (2/5 vision; green scanned atlas → olive); table data only, `seasonal_tint` identity, needs baked autumn atlas or blend-to-colour | `seasonal_tint*`, `SEASON_*` | spike 0V §6 + `sheet_seasonal.png` |
+| KI-50 | 2026-12-28 | Low | Hero leaf atlas: ambientCG LeafSet004+005 CC0, 1024² 4×4 795,816 B + ORM 369,819 B (+8 MiB); sprig tiles 17–37 % opaque, not branch sprays; procedural atlas reads pale at hero | `ATLAS_LEAF_HERO/ORM`, `atlas_leaf_hero_info`, `scripts/material_sources.json`, fixtures | spike 0V §1 + ambientCG pages (`out/SOURCES.json`) |
+| KI-51 | 2026-12-28 | Low | Hero GPU cost unqualified (bare rig loaded: v8 4.97 vs hero 4.62 ms; est +0.1–0.3 ms); ≤ 25 m band only (38 m → res ≈ +159k over gate); site est res +94.5k / golden +102.4k | `HERO_NEAR_BAND_M`, `HERO_MAX_TRIS` | spike 0V §7 + `bench_hero.txt` |
+| KI-52 | 2026-12-28 | Low | Hero atlas is a committed external PNG (not generated by `leaf_atlas()`); mid crown C `count_k 1.0` tri-neutral (Δ −2/0/0 vs v8 mid), `2.0` +1.5k | `src/textures.blood`, `src/growth.blood`, fixtures `atlas_leaf_hero*.png` | fresh-copy check + 73/73 tests + `flora_v9_*` fixtures |

@@ -57,6 +57,65 @@ pub const ATLAS_GRASS_BLADES_ID: u64 = 11
 /// never stays lush on dry Golden scrub.
 pub const ATLAS_SHRUB_DRY: u64 = 13u64
 
+/// v0.9 hero near-tree leaf atlas (Wave 13 spike 0V): 1024² 4×4 tiles
+/// (256 px tiles, tile = band + 4*variant, same layout as the 1024² leaf
+/// atlases) **baked offline** from ambientCG LeafSet004+005 (CC0 1.0) into
+/// `tests/fixtures/atlas_leaf_hero.png` (795,816 B, straight alpha, 6 px RGB
+/// dilation). Because it is a scanned bake, `leaf_atlas(ATLAS_LEAF_HERO)` does
+/// not synthesize pixels — the consumer uploads the committed PNG through
+/// `imaging`; `atlas_tile_rect` / `atlas_tile_uv` / `atlas_band_variants` work
+/// for the slot. +4 MiB decoded.
+pub const ATLAS_LEAF_HERO: u64 = 14u64
+
+/// Companion ORM slot for `ATLAS_LEAF_HERO`: 1024² 4×4, linear RGBA8, baked
+/// into `tests/fixtures/atlas_leaf_hero_orm.png` (369,819 B) with the same
+/// channel contract as `src/leaf_orm.blood` / gpu3d v0.14
+/// `MeshOpts.leaf_transmission`:
+///   R = ambient occlusion (LeafSet AO or 1 − 0.28·edge, clamped 0.55..1.0)
+///   G = roughness (LeafSet Roughness map)
+///   B = 0 (dielectric)
+///   A = transmission mask (0.22 + 0.55·opacity, 0..255) — bind as the leaf
+///       ORM texture's alpha with `leaf_transmission` on hero card draws.
+/// Slot 15 is the ORM key only; it is not a `LeafAtlas` kind. +4 MiB decoded.
+pub const ATLAS_LEAF_HERO_ORM: u64 = 15u64
+
+/// v0.9 hero atlas metadata: slot ids, dimensions, pinned baked PNG sizes and
+/// the CC0 source ids (`ambientCG LeafSet004` + `LeafSet005`).
+pub struct HeroLeafAtlasInfo {
+    pub atlas: u64
+    pub orm_atlas: u64
+    pub w: u64
+    pub h: u64
+    pub tiles_x: u64
+    pub tiles_y: u64
+    pub albedo_png_bytes: u64
+    pub orm_png_bytes: u64
+}
+
+/// Metadata for the v0.9 baked hero leaf atlas + ORM pair (`ATLAS_LEAF_HERO`
+/// 14 / `ATLAS_LEAF_HERO_ORM` 15): 1024², 4×4 tiles, PNG byte sizes
+/// 795,816 / 369,819. Source ids/sha256 and licence (CC0 1.0) live in
+/// `scripts/material_sources.json`.
+pub fn atlas_leaf_hero_info() -> HeroLeafAtlasInfo {
+    HeroLeafAtlasInfo {
+        atlas: ATLAS_LEAF_HERO, orm_atlas: ATLAS_LEAF_HERO_ORM,
+        w: 1024u64, h: 1024u64, tiles_x: 4u64, tiles_y: 4u64,
+        albedo_png_bytes: 795816u64, orm_png_bytes: 369819u64,
+    }
+}
+
+/// Pinned SHA-256 (hex) of the baked hero leaf albedo PNG
+/// (`tests/fixtures/atlas_leaf_hero.png`).
+pub fn atlas_leaf_hero_albedo_sha256() -> str {
+    "df586bcb4745529b97535bc7d2e2fbe0561df7b42c5caf69828b696ef938ef14"
+}
+
+/// Pinned SHA-256 (hex) of the baked hero leaf ORM PNG
+/// (`tests/fixtures/atlas_leaf_hero_orm.png`).
+pub fn atlas_leaf_hero_orm_sha256() -> str {
+    "43f3e041fa96869e471f323c2c8e7369097345f231f831038cbc4523de43a240"
+}
+
 /// Bark texture kinds.
 pub const BARK_BROADLEAF: u64 = 0
 pub const BARK_MAPLE: u64 = 1
@@ -142,7 +201,7 @@ pub fn LeafAtlas.tile_count(a: LeafAtlas) -> u64 {
 /// top-left), inset by 1 px against filter bleed into neighbouring tiles.
 /// Out-of-range tiles wrap modulo the tile count; unknown kinds clamp to 0.
 pub fn atlas_tile_rect(kind: u64, tile: u64) -> [f32; 4] {
-    let k = if kind < ATLAS_COUNT || kind == ATLAS_ROCK || kind == ATLAS_GRASS_BLADES || kind == ATLAS_BLADE_GEO || kind == ATLAS_SHRUB_DRY { kind } else { 0u64 }
+    let k = if kind < ATLAS_COUNT || kind == ATLAS_ROCK || kind == ATLAS_GRASS_BLADES || kind == ATLAS_BLADE_GEO || kind == ATLAS_SHRUB_DRY || kind == ATLAS_LEAF_HERO || kind == ATLAS_LEAF_HERO_ORM { kind } else { 0u64 }
     let d = atlas_dims(k)
     let w = d[0]
     let h = d[1]
@@ -266,6 +325,7 @@ pub fn atlas_dims(kind: u64) -> [u64; 4] {
     if kind == ATLAS_GRASS_BLADES { return [512u64, 512u64, 2u64, 2u64] }
     if kind == ATLAS_BLADE_GEO { return [512u64, 512u64, 2u64, 2u64] }
     if kind == ATLAS_SHRUB_DRY { return [512u64, 512u64, 2u64, 2u64] }
+    if kind == ATLAS_LEAF_HERO || kind == ATLAS_LEAF_HERO_ORM { return [1024u64, 1024u64, 4u64, 4u64] }
     let k = if kind < ATLAS_COUNT { kind } else { 0u64 }
     if k == ATLAS_BROADLEAF || k == ATLAS_MAPLE || k == ATLAS_CONIFER || k == ATLAS_BROADLEAF_SPRING {
         [1024u64, 1024u64, 4u64, 4u64]
@@ -288,7 +348,7 @@ pub fn texture_memory_total() -> u64 {
         t += leaf_atlas_bytes(k)
         k += 1u64
     }
-    t + BARK_COUNT * (bark_bytes() + bark_normal_bytes()) + 256u64 * 256u64 * 4u64 + leaf_atlas_bytes(ATLAS_GRASS_BLADES) + leaf_atlas_bytes(ATLAS_BLADE_GEO) + leaf_atlas_bytes(ATLAS_SHRUB_DRY) + leaf_orm_memory_total()
+    t + BARK_COUNT * (bark_bytes() + bark_normal_bytes()) + 256u64 * 256u64 * 4u64 + leaf_atlas_bytes(ATLAS_GRASS_BLADES) + leaf_atlas_bytes(ATLAS_BLADE_GEO) + leaf_atlas_bytes(ATLAS_SHRUB_DRY) + leaf_atlas_bytes(ATLAS_LEAF_HERO) + leaf_atlas_bytes(ATLAS_LEAF_HERO_ORM) + leaf_orm_memory_total()
 }
 
 /// PNG-encodes leaf/ground atlas `kind` (8-bit RGBA, straight alpha) via

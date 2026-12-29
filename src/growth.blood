@@ -354,9 +354,9 @@ pub fn tree_structure(species: u64, seed: u64, lod: u64) -> TreeStructure {
     let lodn = if lod == LOD_FAR { LOD_FAR } else if lod == LOD_MID { LOD_MID } else { LOD_NEAR }
     let mut_sk = skel_new()
     let (bark, cards, track) = if crown_c_applies(sp, lodn) {
-        build_v5_ex_full(sp, seed, lodn, mut mut_sk, true, CROWN_ERODE_COUNT_K, crown_c_size_k(sp), true, true, true, true, true)
+        build_v5_ex_full(sp, seed, lodn, mut mut_sk, true, CROWN_ERODE_COUNT_K, crown_c_size_k(sp), true, true, true, true, true, false)
     } else {
-        build_v5_ex_full(sp, seed, lodn, mut mut_sk, true, LACY_CARD_COUNT_K, lacy_size_k_for(sp), true, false, false, sp == SPECIES_CONIFER, false)
+        build_v5_ex_full(sp, seed, lodn, mut mut_sk, true, LACY_CARD_COUNT_K, lacy_size_k_for(sp), true, false, false, sp == SPECIES_CONIFER, false, false)
     }
     let cards_n = card_mesh_tris(cards) / 2u64
     TreeStructure {
@@ -668,19 +668,28 @@ priv fn crown_fill(
     if cc.track.branches.len() == 0u64 { return }
     let is_mid = lod == LOD_MID
     let is_far = lod == LOD_FAR
-    let tol_near = p.crown_r * 0.03
+    let mut_tol_near = p.crown_r * 0.03
+    if cc.hero { mut_tol_near = p.crown_r * 0.012 }
+    let tol_near = mut_tol_near
     let tol_far = p.crown_r * 0.44
-    let twig_cap = if is_far { 0u64 } else if is_mid { 110u64 } else { 300u64 }
+    let mut_twig_cap = if is_far { 0u64 } else if is_mid { 110u64 } else { 300u64 }
+    if cc.twig_cap_hero > 0u64 { mut_twig_cap = cc.twig_cap_hero }
+    let twig_cap = mut_twig_cap
     let twig_n = 0u64
     let r_base = if p.trunk_r > 0.01 { p.trunk_r * 0.07 } else { p.crown_r * 0.02 }
-    let tr0 = if r_base < 0.008 { 0.008 } else { r_base }
+    let mut_tr0 = if r_base < 0.008 { 0.008 } else { r_base }
+    if cc.hero { mut_tr0 = mut_tr0 * 0.55 }
+    let tr0 = mut_tr0
     let tr1 = tr0 * 0.32
     let n_tb = if is_far { 4u64 } else if is_mid { 6u64 } else { 8u64 }
     let n_az = if is_far { 4u64 } else if is_mid { 6u64 } else { 8u64 }
     let cells = n_tb * n_az
     let gap_kind = species == SPECIES_BROADLEAF || species == SPECIES_MAPLE || species == SPECIES_PINE
+    let mut_guard_cap = 4200u64
+    if cc.hero { mut_guard_cap = 26000u64 }
+    let guard_cap = mut_guard_cap
     let guard = 0u64
-    while card_tris_now(cc) < target && guard < 4200u64 {
+    while card_tris_now(cc) < target && guard < guard_cap {
         let pass = guard / cells
         let cell = guard % cells
         let band_i = (cell / n_az + pass * (if is_mid { 2u64 } else { 3u64 })) % n_tb
@@ -791,7 +800,11 @@ priv fn crown_fill(
                 mut_n_hi = 2u64
             }
             let base_taper = if !is_far && t < 0.12 && species != SPECIES_SHRUB { 0.72 + 0.28 * (t / 0.12) } else { 1.0 }
-            let tsize = size_k * cc.size_k * crown_taper_k(species, t) * base_taper
+            let mut_tsize = size_k * cc.size_k * crown_taper_k(species, t) * base_taper
+            if cc.hero_big_every > 0u64 && (guard % cc.hero_big_every) == 0u64 {
+                mut_tsize = mut_tsize * cc.hero_big_k
+            }
+            let tsize = mut_tsize
             volume_at(mut cc, mut rng, p, species, lod, mut_pos, mut_axis, tsize, mut_n_lo, mut_n_hi)
             guard += 1u64
         }
@@ -1698,7 +1711,7 @@ priv fn build_v5_ex_cfg(
     species: u64, seed: u64, lod: u64, mut sk: SkelCount, v6: bool,
     count_k: f64, lacy_size_k: f64, lacy: bool
 ) -> (MeshBuf, CardMesh, AnchorTrack) {
-    build_v5_ex_full(species, seed, lod, mut sk, v6, count_k, lacy_size_k, lacy, false, false, false, false)
+    build_v5_ex_full(species, seed, lod, mut sk, v6, count_k, lacy_size_k, lacy, false, false, false, false, false)
 }
 
 /// v0.8 configured build core: v0.7 recipe plus crown C flags (`twig_all`,
@@ -1707,7 +1720,7 @@ priv fn build_v5_ex_cfg(
 priv fn build_v5_ex_full(
     species: u64, seed: u64, lod: u64, mut sk: SkelCount, v6: bool,
     count_k: f64, lacy_size_k: f64, lacy: bool,
-    twig_all: bool, single_card: bool, fix_center: bool, force_lacy: bool
+    twig_all: bool, single_card: bool, fix_center: bool, force_lacy: bool, hero: bool
 ) -> (MeshBuf, CardMesh, AnchorTrack) {
     let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
     let p = tree_params(sp, seed)
@@ -1721,6 +1734,8 @@ priv fn build_v5_ex_full(
     cc.lacy = use_lacy
     cc.twig_all = twig_all
     cc.single_card = single_card
+    cc.hero = hero
+    cc.twig_cap_hero = if hero { HERO_TWIG_CAP } else { 0u64 }
     if v6 && (sp == SPECIES_BROADLEAF || sp == SPECIES_MAPLE || sp == SPECIES_COLUMNAR) {
         cc.floor_y = CROWN_BASE_RAISED_FRAC * p.height
         // v0.6 near open lower crown: broadleaf/maple skip every leaf volume
@@ -1730,6 +1745,15 @@ priv fn build_v5_ex_full(
             cc.skip_below_y = LOW_BARE_BASE_FRAC * p.height
         }
     }
+    build_v5_ex_full_body(sp, seed, lod, mut sk, v6, move cc)
+}
+
+/// Shared crown/skeleton body for a configured `CardCtx`.
+priv fn build_v5_ex_full_body(
+    sp: u64, seed: u64, lod: u64, mut sk: SkelCount, v6: bool, move cc: CardCtx
+) -> (MeshBuf, CardMesh, AnchorTrack) {
+    let atlas = cc.atlas
+    let p = tree_params(sp, seed)
     let bark = mesh_new()
     let is_mid = lod == LOD_MID
     let r = rng_new(seed_mix(seed, 0x51A7E0u64 + sp * 37u64))
@@ -1751,7 +1775,7 @@ priv fn build_v5_ex_full(
     } else {
         build_v5_round(mut bark, mut cc, p, is_mid, lod, mut r, mut sk, sp, false, v6)
     }
-    let cards = card_mesh_from_bands(cc.bands, spec.leaf_atlas)
+    let cards = card_mesh_from_bands(cc.bands, atlas)
     (bark, cards, move cc.track)
 }
 
@@ -1761,7 +1785,7 @@ priv fn build_crown_c_meshes(species: u64, seed: u64, lod: u64) -> (MeshBuf, Car
     let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
     let sk = skel_new()
     let sz = crown_c_size_k(sp)
-    let (bark, cards, _track) = build_v5_ex_full(sp, seed, lod, mut sk, true, CROWN_ERODE_COUNT_K, sz, true, true, true, true, true)
+    let (bark, cards, _track) = build_v5_ex_full(sp, seed, lod, mut sk, true, CROWN_ERODE_COUNT_K, sz, true, true, true, true, true, false)
     (bark, cards)
 }
 
@@ -1916,7 +1940,130 @@ pub struct CrownC {
     pub lod: u64
 }
 
-/// Builds the v0.8 crown C tree for `(species, seed, lod)`: near LOD uses the
+/// v0.9 hero near tree (Wave 13 spike 0V): a **hero** build that puts many
+/// small alpha cards on the crown-fill twig tips (raised fill-twig cap, tight
+/// anchor tolerance) so the silhouette is made of leaf clusters on visible
+/// twigs instead of a shell of large cards. Target ≤ 25,000 tris including
+/// bark; near band only (≤ 25 m). Mid LOD stays crown C.
+pub const HERO_CARD_TARGET_K: f64 = 3.6
+pub const HERO_SIZE_K: f64 = 0.30
+pub const HERO_TWIG_CAP: u64 = 760u64
+pub const HERO_MAX_TRIS: u64 = 25000u64
+pub const HERO_NEAR_BAND_M: f64 = 25.0
+/// Two-scale mix defaults: every `HERO_BIG_EVERY`-th card is `HERO_BIG_K`×
+/// larger (medium cards hold the silhouette at 25 m; small twig cards carry
+/// the 5–10 m detail).
+pub const HERO_BIG_K: f64 = 2.2
+pub const HERO_BIG_EVERY: u64 = 4u64
+
+/// Crown C (v0.8 recipe) at any LOD: `count_k` lets the mid band reuse the
+/// crown-C card recipe at the mid tri target (1.0 = same card count as v0.6,
+/// but single eroded twig-anchored cards) or at the near ratio (2.0).
+pub fn build_crown_c_lod(species: u64, seed: u64, lod: u64, count_k: f64) -> CrownC {
+    let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
+    let p = tree_params(sp, seed)
+    let lodn = if lod == LOD_FAR { LOD_FAR } else if lod == LOD_MID { LOD_MID } else { LOD_NEAR }
+    let spec = textures_for(sp)
+    let sk = skel_new()
+    let sz = crown_c_size_k(sp)
+    let (bark, cards_all, _track) = build_v5_ex_full(sp, seed, lodn, mut sk, true, count_k, sz, true, true, true, true, true, false)
+    let (shell, interior) = split_interior_cards(cards_all, p)
+    CrownC { bark: bark, cards: shell, interior: interior, species: sp, seed: seed, lod: lodn }
+}
+
+/// Hero near-tree build with explicit tuning (spike sweep): `count_k` × the
+/// near card target, `size_k` card-size multiplier, `twig_cap` fill-twig cap.
+pub fn build_tree_v9_hero_cfg(species: u64, seed: u64, count_k: f64, size_k: f64, twig_cap: u64) -> TreeParts {
+    let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
+    let p = tree_params(sp, seed)
+    let slots = Vec.with_capacity<MeshBuf>(SLOT_COUNT)
+    let i = 0u64
+    while i < SLOT_COUNT {
+        slots.push(mesh_new())
+        i += 1u64
+    }
+    let sk = skel_new()
+    let (bark, cards, _track) = build_v5_ex_full_hero(sp, seed, LOD_NEAR, mut sk, true, count_k, size_k, true, true, true, true, true, twig_cap)
+    TreeParts { slots: slots, bark: bark, cards: cards, species: sp, seed: seed, lod: LOD_NEAR, params: p }
+}
+
+/// Default hero near-tree build (`build_tree_v9_hero_cfg` with the v0.9
+/// constants). Deterministic; ≤ 25k tris target.
+pub fn build_tree_v9_hero(species: u64, seed: u64) -> TreeParts {
+    build_tree_v9_hero_cfg(species, seed, HERO_CARD_TARGET_K, HERO_SIZE_K, HERO_TWIG_CAP)
+}
+
+/// `build_v5_ex_full` with an explicit hero twig cap.
+priv fn build_v5_ex_full_hero(
+    species: u64, seed: u64, lod: u64, mut sk: SkelCount, v6: bool,
+    count_k: f64, size_k: f64, lacy: bool,
+    twig_all: bool, single_card: bool, fix_center: bool, force_lacy: bool, twig_cap: u64
+) -> (MeshBuf, CardMesh, AnchorTrack) {
+    let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
+    let p = tree_params(sp, seed)
+    let crown_c = if fix_center { crown_center_v8(sp, p) } else { crown_center(sp, p) }
+    let track = anchor_new()
+    let use_lacy = lacy && (force_lacy || lacy_crown_applies(sp, lod))
+    let size_k_eff = if use_lacy { size_k } else { 1.0 }
+    let cc = card_ctx_new(ATLAS_LEAF_HERO, crown_c, move track, size_k_eff)
+    cc.count_k = if use_lacy { count_k } else { 1.0 }
+    cc.lacy = use_lacy
+    cc.twig_all = twig_all
+    cc.single_card = single_card
+    cc.hero = true
+    cc.twig_cap_hero = twig_cap
+    return build_v5_ex_full_body(sp, seed, lod, mut sk, v6, move cc)
+}
+
+/// Two-scale hero build: every `big_every`-th card is `big_k`× larger, so a
+/// handful of medium cards hold the silhouette at 25 m while the small twig
+/// cards carry the 5-10 m detail.
+pub fn build_tree_v9_hero_two_scale(
+    species: u64, seed: u64, count_k: f64, size_k: f64, twig_cap: u64,
+    big_k: f64, big_every: u64
+) -> TreeParts {
+    let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
+    let p = tree_params(sp, seed)
+    let slots = Vec.with_capacity<MeshBuf>(SLOT_COUNT)
+    let i = 0u64
+    while i < SLOT_COUNT {
+        slots.push(mesh_new())
+        i += 1u64
+    }
+    let crown_c = crown_center_v8(sp, p)
+    let track = anchor_new()
+    let cc = card_ctx_new(ATLAS_LEAF_HERO, crown_c, move track, size_k)
+    cc.count_k = count_k
+    cc.lacy = true
+    cc.twig_all = true
+    cc.single_card = true
+    cc.hero = true
+    cc.twig_cap_hero = twig_cap
+    cc.hero_big_k = big_k
+    cc.hero_big_every = big_every
+    let sk = skel_new()
+    let (bark, cards, _track) = build_v5_ex_full_body(sp, seed, LOD_NEAR, mut sk, true, move cc)
+    TreeParts { slots: slots, bark: bark, cards: cards, species: sp, seed: seed, lod: LOD_NEAR, params: p }
+}
+
+/// Hero structure report (tris, twigs, cards) for the spike probes.
+pub fn hero_structure(species: u64, seed: u64, count_k: f64, size_k: f64, twig_cap: u64) -> TreeStructure {
+    let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
+    let p = tree_params(sp, seed)
+    let mut_sk = skel_new()
+    let (bark, cards, _track) = build_v5_ex_full_hero(sp, seed, LOD_NEAR, mut mut_sk, true, count_k, size_k, true, true, true, true, true, twig_cap)
+    TreeStructure {
+        species: sp, seed: seed, lod: LOD_NEAR,
+        limbs: mut_sk.limbs, secondaries: mut_sk.secondaries, twigs: mut_sk.twigs,
+        boughs: mut_sk.boughs, stems: mut_sk.stems,
+        clusters: 0u64, cards: card_mesh_tris(cards) / 2u64,
+        bark_tris: mesh_tris(bark), card_tris: card_mesh_tris(cards),
+        trunk_r: mut_sk.trunk_r, limb_end_r: mut_sk.limb_end_r, twig_end_r: mut_sk.twig_end_r,
+        height: p.height, crown_r: p.crown_r
+    }
+}
+
+
 /// eroded-cluster twig-attached recipe for any species (default tree build
 /// wires it for broadleaf/maple only); mid/far fall back to the v0.7 shell.
 /// Deterministic.
@@ -2087,7 +2234,7 @@ pub fn build_tree_v8(species: u64, seed: u64, lod: u64) -> TreeParts {
     }
     let sk = skel_new()
     let fixc = sp == SPECIES_CONIFER
-    let (bark, cards, _track) = build_v5_ex_full(sp, seed, lodn, mut sk, true, LACY_CARD_COUNT_K, lacy_size_k_for(sp), true, false, false, fixc, false)
+    let (bark, cards, _track) = build_v5_ex_full(sp, seed, lodn, mut sk, true, LACY_CARD_COUNT_K, lacy_size_k_for(sp), true, false, false, fixc, false, false)
     TreeParts { slots: slots, bark: bark, cards: cards, species: sp, seed: seed, lod: lod, params: p }
 }
 
@@ -2145,9 +2292,9 @@ pub fn tree_anchor_stats(species: u64, seed: u64) -> AnchorStats {
     let mut_sk = skel_new()
     let fixc = sp == SPECIES_CONIFER
     let (bark, cards, track) = if crown_c_applies(sp, LOD_NEAR) {
-        build_v5_ex_full(sp, seed, LOD_NEAR, mut mut_sk, true, CROWN_ERODE_COUNT_K, crown_c_size_k(sp), true, true, true, true, true)
+        build_v5_ex_full(sp, seed, LOD_NEAR, mut mut_sk, true, CROWN_ERODE_COUNT_K, crown_c_size_k(sp), true, true, true, true, true, false)
     } else {
-        build_v5_ex_full(sp, seed, LOD_NEAR, mut mut_sk, true, LACY_CARD_COUNT_K, lacy_size_k_for(sp), true, false, false, fixc, false)
+        build_v5_ex_full(sp, seed, LOD_NEAR, mut mut_sk, true, LACY_CARD_COUNT_K, lacy_size_k_for(sp), true, false, false, fixc, false, false)
     }
     let _ = bark
     let _ = cards

@@ -1,4 +1,4 @@
-/// Fixture generator for `flora` v0.7.0. Run from the repo root:
+/// Fixture generator for `flora` v0.9.0. Run from the repo root:
 ///
 ///   blood run --release flora.main
 ///   blood run --release flora.main -- --tiles-dir <dir>
@@ -9,11 +9,12 @@
 /// single-blade atlas (`atlas_blade_geo.png`) + 2×1024² leaf ORM atlases
 /// (`leaf_orm_broadleaf.png`, `leaf_orm_maple.png`) + 6 bark albedo + 6 bark
 /// normal maps, `flora_textures.tsv`, `flora_bark.tsv`,
-/// `flora_v7_textures.tsv`, `flora_v8_textures.tsv`, and `flora_v4_measured.json` /
-/// `flora_v5_measured.json` / `flora_v6_measured.json` (frozen) /
-/// `flora_v7_measured.json` (lacy crowns, ORM, blade clumps/scatter, species
-/// mix, flutter, batch120, anchors). `--tiles-dir` writes the 26-PNG bake
-/// matrix + manifest.tsv + NOTES.md instead.
+/// `flora_v7_textures.tsv`, `flora_v8_textures.tsv`, `flora_v9_textures.tsv`,
+/// and `flora_v4/v5/v6/v7/v8/v9_measured.json` (v9 hero two-scale, mid crown
+/// C, sward blend, dry cover, seasonal table, hero atlas slots). The v0.9
+/// baked hero leaf atlas + ORM PNGs are committed fixtures copied into the
+/// tiles dir. `--tiles-dir` writes the 29-PNG bake matrix + manifest.tsv +
+/// NOTES.md instead.
 namespace flora
 
 priv fn say(s: str) needs { std.sys.Stdio } {
@@ -1326,6 +1327,70 @@ priv fn gen_measured_v8() -> str {
     out.to_str() ?? "{}"
 }
 
+priv fn gen_v9_textures_tsv() -> str {
+    let info = atlas_leaf_hero_info()
+    let tsv = std.bytes.Bytes.new()
+    tsv.push_str("name\tkind\tw\th\tbytes\tpng_bytes\tsha256\tnote\n")
+    tsv.push_str("atlas_leaf_hero.png\t${info.atlas}\t${info.w}\t${info.h}\t${info.w * info.h * 4u64}\t${info.albedo_png_bytes}\t${atlas_leaf_hero_albedo_sha256()}\tbaked hero leaf atlas from ambientCG LeafSet004+005 (CC0 1.0), 1024² 4x4 tiles, straight alpha, RGB dilated\n")
+    tsv.push_str("atlas_leaf_hero_orm.png\t${info.orm_atlas}\t${info.w}\t${info.h}\t${info.w * info.h * 4u64}\t${info.orm_png_bytes}\t${atlas_leaf_hero_orm_sha256()}\tbaked hero leaf ORM (linear): R AO, G roughness, B 0, A transmission mask 0.22+0.55*opacity (gpu3d leaf_transmission)\n")
+    tsv.to_str() ?? ""
+}
+
+priv fn gen_measured_v9() -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\n \"provenance\": \"captured from the flora v0.9.0 hero two-scale / crown C mid / sward blend / dry cover / seasonal table implementation (Blood 0.0.19) by examples/gen_fixtures.blood; see tests/fixtures/NOTES.md\",\n")
+    // Hero two-scale trees: 3 seeds x 3 species.
+    out.push_str(" \"hero\": [\n")
+    let hsps: [u64; 3] = [SPECIES_BROADLEAF, SPECIES_MAPLE, SPECIES_CONIFER]
+    let hseeds: [u64; 3] = [137u64, 157u64, 177u64]
+    let hi = 0u64
+    while hi < 3u64 {
+        let sp = hsps[hi]
+        let hk = 0u64
+        while hk < 3u64 {
+            let seed = hseeds[hk]
+            let tp = build_tree_v9_hero_two_scale(sp, seed, HERO_CARD_TARGET_K, HERO_SIZE_K, HERO_TWIG_CAP, HERO_BIG_K, HERO_BIG_EVERY)
+            let tr = tree_parts_tris(tp)
+            out.push_str("  {\"species\": ${sp}, \"seed\": ${seed}, \"bark_tris\": ${tree_parts_bark_tris(tp)}, \"card_tris\": ${tree_parts_card_tris(tp)}, \"total_tris\": ${tr}, \"cards\": ${tp.cards.atlas}, \"height\": ${fmt_dec(tp.params.height, 4)}}")
+            if !(hi == 2u64 && hk == 2u64) { out.push_str(",\n") } else { out.push_str("\n") }
+            hk += 1u64
+        }
+        hi += 1u64
+    }
+    out.push_str(" ],\n")
+    // Mid LOD crown C vs v8 mid.
+    out.push_str(" \"mid_crown_c\": [\n")
+    let mseeds: [u64; 3] = [101u64, 137u64, 255u64]
+    let mi = 0u64
+    while mi < 3u64 {
+        let seed = mseeds[mi]
+        let cc = build_crown_c_lod(SPECIES_BROADLEAF, seed, LOD_MID, 1.0)
+        let t8 = build_tree_v8(SPECIES_BROADLEAF, seed, LOD_MID)
+        let cct = mesh_tris(cc.bark) + card_mesh_tris(cc.cards) + card_mesh_tris(cc.interior)
+        out.push_str("  {\"species\": 0, \"seed\": ${seed}, \"tris\": ${cct}, \"v8_mid_tris\": ${tree_parts_tris(t8)}, \"delta\": ${cct.to_i64() - tree_parts_tris(t8).to_i64()}}")
+        if mi + 1u64 < 3u64 { out.push_str(",\n") } else { out.push_str("\n") }
+        mi += 1u64
+    }
+    out.push_str(" ],\n")
+    // Sward blend rings.
+    let ring = sward_blend_ring(77u64)
+    let feather = sward_blend_feather_mesh(77u64)
+    let all = sward_blend_ring_all(77u64)
+    out.push_str(" \"sward_blend\": {\"ring_clumps\": ${ring.cards}, \"ring_tris\": ${mesh_tris(ring.mesh)}, \"feather_clumps\": ${feather.cards}, \"feather_tris\": ${mesh_tris(feather.mesh)}, \"all_clumps\": ${all.cards}, \"all_tris\": ${mesh_tris(all.mesh)}, \"analytic_ring_tris\": ${sward_blend_tris(SWARD_BLEND_INNER_M, SWARD_BLEND_OUTER_M, SWARD_BLEND_DENSITY)}, \"analytic_feather_tris\": ${sward_blend_tris(SWARD_FEATHER_INNER_M, SWARD_FEATHER_OUTER_M, SWARD_FEATHER_DENSITY)}},\n")
+    // Dry cover counts + merged mesh example.
+    let area80 = std.f64.PI * 80.0 * 80.0
+    let pos = dry_tuft_positions_clustered(0xD2u64, 80.0, 150u64)
+    let merged = dry_tufts_mesh(0xD2u64, pos)
+    out.push_str(" \"dry_cover\": {\"area80\": ${fmt_dec(area80, 3)}, \"dry_count\": ${dry_scatter_count(area80, 0.0)}, \"scrub_count\": ${dry_scatter_count(area80, 0.30)}, \"scatter_dry\": ${dry_tuft_scatter_for_cell(0.0, true, 80.0, 4000u64)}, \"scatter_scrub\": ${dry_tuft_scatter_for_cell(0.30, false, 80.0, 4000u64)}, \"scatter_non_dry\": ${dry_tuft_scatter_for_cell(0.0, false, 80.0, 4000u64)}, \"rock_count\": ${dry_rock_scatter_count(area80)}, \"tuft_tris\": ${mesh_tris(dry_tuft_mesh(0u64).mesh)}, \"clustered150_positions\": ${pos.len()}, \"clustered150_merged_tris\": ${mesh_tris(merged.mesh)}, \"dry_atlas\": ${dry_tuft_mesh(0u64).atlas}},\n")
+    // Seasonal table.
+    out.push_str(" \"seasonal\": {\"summer_implemented\": ${if seasonal_tint_implemented(SEASON_SUMMER) { 1u64 } else { 0u64 }}, \"autumn_implemented\": ${if seasonal_tint_implemented(SEASON_AUTUMN) { 1u64 } else { 0u64 }}, \"late_implemented\": ${if seasonal_tint_implemented(SEASON_LATE) { 1u64 } else { 0u64 }}, \"broadleaf_autumn\": [${fmt_dec(seasonal_tint_table(SPECIES_BROADLEAF, SEASON_AUTUMN)[0].to_f64(), 3)}, ${fmt_dec(seasonal_tint_table(SPECIES_BROADLEAF, SEASON_AUTUMN)[1].to_f64(), 3)}, ${fmt_dec(seasonal_tint_table(SPECIES_BROADLEAF, SEASON_AUTUMN)[2].to_f64(), 3)}], \"maple_late\": [${fmt_dec(seasonal_tint_table(SPECIES_MAPLE, SEASON_LATE)[0].to_f64(), 3)}, ${fmt_dec(seasonal_tint_table(SPECIES_MAPLE, SEASON_LATE)[1].to_f64(), 3)}, ${fmt_dec(seasonal_tint_table(SPECIES_MAPLE, SEASON_LATE)[2].to_f64(), 3)}], \"shrub_autumn\": [${fmt_dec(seasonal_tint_table(SPECIES_SHRUB, SEASON_AUTUMN)[0].to_f64(), 3)}, ${fmt_dec(seasonal_tint_table(SPECIES_SHRUB, SEASON_AUTUMN)[1].to_f64(), 3)}, ${fmt_dec(seasonal_tint_table(SPECIES_SHRUB, SEASON_AUTUMN)[2].to_f64(), 3)}]},\n")
+    // Hero atlas slots / sizes / shas.
+    let info = atlas_leaf_hero_info()
+    out.push_str(" \"hero_atlas\": {\"atlas\": ${info.atlas}, \"orm_atlas\": ${info.orm_atlas}, \"w\": ${info.w}, \"h\": ${info.h}, \"tiles_x\": ${info.tiles_x}, \"tiles_y\": ${info.tiles_y}, \"albedo_png_bytes\": ${info.albedo_png_bytes}, \"orm_png_bytes\": ${info.orm_png_bytes}, \"albedo_sha256\": \"${atlas_leaf_hero_albedo_sha256()}\", \"orm_sha256\": \"${atlas_leaf_hero_orm_sha256()}\"},\n")
+    out.push_str(" \"texture_memory_total\": ${texture_memory_total()}\n}\n")
+    out.to_str() ?? "{}\n"
+}
+
 priv fn cov_min_of(sp: u64, seed: u64) -> f64 {
     crown_coverage_v7(sp, seed, LOD_NEAR).min_view
 }
@@ -1391,6 +1456,8 @@ fn main() -> u8 {
         if !save_bytes("tests/fixtures/atlas_shrub_dry.png", dry_shrub_png()) { ok = false }
         if !save_text("tests/fixtures/flora_v8_textures.tsv", gen_v8_textures_tsv()) { ok = false }
         if !save_text("tests/fixtures/flora_v8_measured.json", gen_measured_v8()) { ok = false }
+        if !save_text("tests/fixtures/flora_v9_textures.tsv", gen_v9_textures_tsv()) { ok = false }
+        if !save_text("tests/fixtures/flora_v9_measured.json", gen_measured_v9()) { ok = false }
         if ok { say("flora fixtures written\n") } else { say("flora fixtures FAILED\n") }
         if ok { 0u8 } else { 1u8 }
     }
@@ -1409,6 +1476,16 @@ priv fn save_tile(dir: str, name: str, bytes: Vec<u8>, w: u64, h: u64, mut mf: s
     if !okb { return false }
     mf.push_str("${name}\t${w}\t${h}\t${w * h * 4u64}\t${bytes.len()}\t${sha_hex(bytes)}\n")
     true
+}
+
+priv fn copy_fixture_tile(dir: str, name: str, mut mf: std.bytes.Bytes) -> bool needs { std.sys.Fs } {
+    let okb = try {
+        let bytes = std.sys.Fs.read("tests/fixtures/${name}") ?
+        save_tile(dir.clone(), name.clone(), bytes, 1024u64, 1024u64, mut mf)
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    okb
 }
 
 priv fn write_tiles_dir(dir: str) -> bool needs { std.sys.Fs } {
@@ -1438,6 +1515,10 @@ priv fn write_tiles_dir(dir: str) -> bool needs { std.sys.Fs } {
     // v0.8: dry sage/rabbitbrush shrub atlas (512², 1 MiB).
     let da = dry_shrub_atlas()
     if !save_tile(dir.clone(), "atlas_shrub_dry.png", dry_shrub_png(), da.w, da.h, mut mf) { ok = false }
+    // v0.9: baked hero leaf atlas + ORM (copied from the committed fixtures;
+    // scanned ambientCG LeafSet004+005 bake, CC0 1.0).
+    if !copy_fixture_tile(dir.clone(), "atlas_leaf_hero.png", mut mf) { ok = false }
+    if !copy_fixture_tile(dir.clone(), "atlas_leaf_hero_orm.png", mut mf) { ok = false }
     // Bark albedo + normal maps.
     let b = 0u64
     while b < BARK_COUNT {
@@ -1449,9 +1530,9 @@ priv fn write_tiles_dir(dir: str) -> bool needs { std.sys.Fs } {
     }
     if !save_text(std.path.join(dir.clone(), "manifest.tsv".clone()), mf.to_str() ?? "") { ok = false }
     let notes = std.bytes.Bytes.new()
-    notes.push_str("# Baked flora tiles (`flora` v0.8.0)\n\n")
+    notes.push_str("# Baked flora tiles (`flora` v0.9.0)\n\n")
     notes.push_str("Generated by the library itself — do not hand-edit. Written by\n`blood run --release flora.main -- --tiles-dir <dir>`.\n\n")
-    notes.push_str("Bake matrix: 27 PNGs — 9 leaf/ground atlases (4x1024² + 5x512²), standalone 256² rock, 512² dense grass-blade atlas, 512² single-blade atlas (`ATLAS_BLADE_GEO`), 2x1024² leaf ORM atlases (`leaf_orm_broadleaf.png`, `leaf_orm_maple.png`; R inner-leaf AO, G roughness, B 0, A transmission mask; upload linear, clamp, mips), 512² dry sage/rabbitbrush shrub atlas (`ATLAS_SHRUB_DRY`, R>=G>=B, mean saturation 0.27), 6 bark albedo + 6 bark normal maps (512x1024). Decoded base-level bytes: 58,982,400 B = 56.25 MiB (v0.6 46.25 MiB + 8 MiB ORM + 1 MiB blade atlas + 1 MiB dry shrub atlas). `manifest.tsv` pins name, dimensions, decoded/PNG byte sizes and sha256. `flora` stays GPU-free; see README for the gpu3d v0.14/v0.15 draw recipe (leaf_transmission, wind flutter, cutout_lod_max).\n")
+    notes.push_str("Bake matrix: 29 PNGs — 9 leaf/ground atlases (4x1024² + 5x512²), standalone 256² rock, 512² dense grass-blade atlas, 512² single-blade atlas (`ATLAS_BLADE_GEO`), 2x1024² leaf ORM atlases (`leaf_orm_broadleaf.png`, `leaf_orm_maple.png`; R inner-leaf AO, G roughness, B 0, A transmission mask; upload linear, clamp, mips), 512² dry sage/rabbitbrush shrub atlas (`ATLAS_SHRUB_DRY`, R>=G>=B, mean saturation 0.27), v0.9 baked 1024² hero leaf atlas (`atlas_leaf_hero.png`, slot 14; ambientCG LeafSet004+005 CC0 1.0, 4x4 tiles, straight alpha, RGB dilated) + hero ORM (`atlas_leaf_hero_orm.png`, slot 15; linear R AO / G roughness / B 0 / A transmission mask 0.22+0.55*opacity), 6 bark albedo + 6 bark normal maps (512x1024). Decoded base-level bytes: 67,371,008 B = 64.25 MiB (v0.8 56.25 MiB + 8 MiB hero leaf + ORM). `manifest.tsv` pins name, dimensions, decoded/PNG byte sizes and sha256. `flora` stays GPU-free; see README for the gpu3d v0.14/v0.15 draw recipe (leaf_transmission, wind flutter, cutout_lod_max).\n")
     if !save_text(std.path.join(dir.clone(), "NOTES.md".clone()), notes.to_str() ?? "") { ok = false }
     ok
 }

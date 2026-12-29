@@ -424,10 +424,19 @@ priv struct CardCtx {
     /// v0.8 crown C: one eroded-cluster card per leaf volume (×2 count, ×0.5
     /// card size) instead of 2-3 per volume.
     pub single_card: bool
+    /// v0.9 hero (Wave 13 spike 0V): many small twig-attached cards with a
+    /// raised fill-twig cap and a tighter anchor tolerance (cards ride the
+    /// twig tips rather than the shell).
+    pub hero: bool
+    /// v0.9 hero: extra fill-twig cap (overrides the LOD cap when > 0).
+    pub twig_cap_hero: u64
+    /// v0.9 hero two-scale: multiplier for every `hero_big_every`-th card (1 = off).
+    pub hero_big_k: f64
+    pub hero_big_every: u64
 }
 
 priv fn card_ctx_new(atlas: u64, crown_c: geom.Vec3, move track: AnchorTrack, size_k: f64) -> CardCtx {
-    CardCtx { bands: card_bands_new(), track: track, atlas: atlas, crown_c: crown_c, size_k: size_k, floor_y: 0.0, skip_below_y: 0.0, count_k: 1.0, lacy: false, twig_all: false, single_card: false }
+    CardCtx { bands: card_bands_new(), track: track, atlas: atlas, crown_c: crown_c, size_k: size_k, floor_y: 0.0, skip_below_y: 0.0, count_k: 1.0, lacy: false, twig_all: false, single_card: false, hero: false, twig_cap_hero: 0u64, hero_big_k: 1.0, hero_big_every: 0u64 }
 }
 
 /// Random card axis: biased upward with up to `tilt_max` radians of tilt.

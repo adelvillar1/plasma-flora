@@ -1,0 +1,64 @@
+{
+  "_comment": "Pinned CC0 scanned sources for flora v0.9.0 hero leaf atlas. ambientCG LeafSet004 + LeafSet005 (CC0 1.0, https://docs.ambientcg.com/license/) were downloaded as 1K-JPG zips, verified against the pinned sha256 digests, and baked by the Wave 13 spike 0V bake script into the committed 1024² 4×4 hero leaf atlas + ORM PNGs. The zips are build-time only and are not shipped; the baked PNGs live in tests/fixtures/ (and are copied into the --tiles-dir bake matrix).",
+  "kinds": {
+    "hero_leaf": {
+      "source": "ambientcg",
+      "licence": "CC0 1.0",
+      "sources": [
+        {
+          "asset": "LeafSet004",
+          "page": "https://ambientcg.com/view?id=LeafSet004",
+          "zip": {
+            "url": "https://ambientcg.com/get?file=LeafSet004_1K-JPG.zip",
+            "sha256": "b9994984499c42cab9ac7327fe8c4821103b83f802dc76f133c5131af04372e6",
+            "bytes": 4114097
+          },
+          "use": "clean broadleaf sprigs (poplar/lilac) — baked into atlas tiles"
+        },
+        {
+          "asset": "LeafSet005",
+          "page": "https://ambientcg.com/view?id=LeafSet005",
+          "zip": {
+            "url": "https://ambientcg.com/get?file=LeafSet005_1K-JPG.zip",
+            "sha256": "ac5ceba2e80cae4b829e02dbc61eac0fdf1b538e804b3f73bf9493375ee72d86",
+            "bytes": 3258830
+          },
+          "use": "primary chestnut-like sprigs — baked into atlas tiles"
+        }
+      ],
+      "rejected_alternatives": [
+        {"asset": "LeafSet001", "zip_sha256": "8ed9935aa00f0d0a1b8671db4406e424fb4b41f1d2f290971d14968280a52199", "reason": "dull single leaves"},
+        {"asset": "LeafSet002", "zip_sha256": "10fdeb7cbdff8b34609f4158ceca5ef9005e9d44ee17d17ad5b656849cd5925f", "reason": "compound/tropical sprigs"},
+        {"asset": "LeafSet003", "zip_sha256": "612e8fbf71d8ac559d8c74cd4c39b6746dfb73e6481ad34c5f7d18b45c6dadb7", "reason": "fuzzy margins key badly"}
+      ],
+      "baked": {
+        "atlas_leaf_hero.png": {
+          "slot": 14,
+          "w": 1024,
+          "h": 1024,
+          "tiles_x": 4,
+          "tiles_y": 4,
+          "png_bytes": 795816,
+          "decoded_bytes": 4194304,
+          "sha256": "df586bcb4745529b97535bc7d2e2fbe0561df7b42c5caf69828b696ef938ef14"
+        },
+        "atlas_leaf_hero_orm.png": {
+          "slot": 15,
+          "w": 1024,
+          "h": 1024,
+          "tiles_x": 4,
+          "tiles_y": 4,
+          "png_bytes": 369819,
+          "decoded_bytes": 4194304,
+          "sha256": "43f3e041fa96869e471f323c2c8e7369097345f231f831038cbc4523de43a240",
+          "channels": "R=ambient occlusion, G=roughness, B=0, A=transmission mask (0.22+0.55*opacity)"
+        }
+      }
+    },
+    "dry_tuft": {
+      "source": "procedural",
+      "licence": "CC0 1.0 (library-generated)",
+      "note": "Dry tufts sample the existing v0.8 ATLAS_SHRUB_DRY (512² 2×2, slot 13), a fixed recolor of the library's procedural ATLAS_SHRUB; no external source."
+    }
+  }
+}

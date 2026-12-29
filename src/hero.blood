@@ -1,0 +1,479 @@
+/// Wave 13 flora v0.9.0 modules (spike 0V):
+/// `sward_blend_mesh` (12–22 m dense-clump ring + 22–26 m feather band),
+/// `dry_tuft_mesh` / `dry_tufts_mesh` + scatter rules for Golden dry cover,
+/// rock scatter, and the data-only seasonal tint table.
+namespace flora
+
+// ---------------------------------------------------------------- sward blend
+
+/// Sward blend ring constants (spike 0V): the ring replaces the radial
+/// 12–22 m 1.5/m² band with a 3.0/m² 16-tri low-clump ring whose scale ramps
+/// 0.88 → 0.52 and vertical squash 1.0 → 0.42 outward, plus an optional
+/// 22–26 m 0.9/m² feather band (scale 0.52 → 0.34, squash 0.42 → 0.18) so
+/// the outer boundary melts into the terrain texture instead of ending in a
+/// step.
+pub const SWARD_BLEND_INNER_M: f64 = 12.0
+pub const SWARD_BLEND_OUTER_M: f64 = 22.0
+pub const SWARD_BLEND_DENSITY: f64 = 3.0
+pub const SWARD_BLEND_SCALE_IN: f64 = 0.88
+pub const SWARD_BLEND_SCALE_OUT: f64 = 0.52
+pub const SWARD_BLEND_Y_IN: f64 = 1.0
+pub const SWARD_BLEND_Y_OUT: f64 = 0.42
+pub const SWARD_FEATHER_INNER_M: f64 = 22.0
+pub const SWARD_FEATHER_OUTER_M: f64 = 26.0
+pub const SWARD_FEATHER_DENSITY: f64 = 0.9
+pub const SWARD_FEATHER_SCALE_IN: f64 = 0.52
+pub const SWARD_FEATHER_SCALE_OUT: f64 = 0.34
+pub const SWARD_FEATHER_Y_IN: f64 = 0.42
+pub const SWARD_FEATHER_Y_OUT: f64 = 0.18
+
+/// One scattered clump in a sward blend ring.
+@derive(Copy)
+pub struct SwardClump {
+    pub x: f64
+    pub z: f64
+    pub yaw: f64
+    pub scale: f64
+    /// vertical squash (1 = full height, < 1 flattens toward the terrain look)
+    pub y_k: f64
+}
+
+/// Deterministic annular scatter for a sward blend ring: `n` clumps placed on
+/// a golden-angle spiral inside `[inner_m, outer_m]` (even area coverage, no
+/// rows), each with a scale ramp `s_in -> s_out` and a vertical squash ramp
+/// `y_in -> y_out` so clumps flatten into the ground texture at the outer
+/// boundary (the "texture step" blend). `n == 0` or a bad ring → empty.
+pub fn sward_blend_clumps(
+    seed: u64, inner_m: f64, outer_m: f64, n: u64,
+    s_in: f64, s_out: f64, y_in: f64, y_out: f64
+) -> Vec<SwardClump> {
+    let out = Vec.with_capacity<SwardClump>(n)
+    if n == 0u64 || !(inner_m > 0.0) || !(outer_m > inner_m) { return out }
+    let r2_in = inner_m * inner_m
+    let r2_out = outer_m * outer_m
+    let golden = 2.399963229728653
+    let i = 0u64
+    while i < n {
+        let u = (i.to_f64() + 0.5) / n.to_f64()
+        let r = std.f64.sqrt(r2_in + (r2_out - r2_in) * u)
+        let az = i.to_f64() * golden + hash_unit(seed, i, 0x5A9Du64) * 0.35
+        let t = (r - inner_m) / (outer_m - inner_m)
+        let sc = s_in + (s_out - s_in) * t
+        let yk = y_in + (y_out - y_in) * t
+        out.push(SwardClump {
+            x: std.f64.cos(az) * r,
+            z: std.f64.sin(az) * r,
+            yaw: hash_unit(seed, i, 0x51A2u64) * TAU,
+            scale: sc * (0.86 + 0.28 * hash_unit(seed, i, 0x5C11u64)),
+            y_k: yk,
+        })
+        i += 1u64
+    }
+    out
+}
+
+/// Triangle count of a sward blend ring at `density` clumps/m²
+/// (`16` tris per 8-blade low clump), for budgeting before building.
+pub fn sward_blend_tris(inner_m: f64, outer_m: f64, density: f64) -> u64 {
+    if !(outer_m > inner_m) || !(density > 0.0) { return 0u64 }
+    let area = std.f64.PI * (outer_m * outer_m - inner_m * inner_m)
+    (area * density * 16.0).to_u64()
+}
+
+/// Clump count of a sward blend ring at `density` clumps/m² (same annulus
+/// formula as `sward_blend_mesh`).
+pub fn sward_blend_clump_count(inner_m: f64, outer_m: f64, density: f64) -> u64 {
+    if !(outer_m > inner_m) || !(density > 0.0) { return 0u64 }
+    let area = std.f64.PI * (outer_m * outer_m - inner_m * inner_m)
+    (area * density).to_u64()
+}
+
+/// Appends one transformed clump (non-uniform XZ/Y scale) into `dst`.
+pub fn append_clump_planted(
+    mut dst: MeshBuf, src: MeshBuf,
+    c: f64, s: f64, x: f64, z: f64, sxz: f64, sy: f64, yaw_off: [f32; 2], uv_off: [f32; 2]
+) -> () {
+    let base = (dst.positions.len() / 3u64).to_u32()
+    let nv = src.positions.len() / 3u64
+    let i = 0u64
+    while i < nv {
+        let px = src.positions[i * 3u64].to_f64()
+        let py = src.positions[i * 3u64 + 1u64].to_f64()
+        let pz = src.positions[i * 3u64 + 2u64].to_f64()
+        dst.positions.push(((c * px + s * pz) * sxz + x).to_f32())
+        dst.positions.push((py * sy).to_f32())
+        dst.positions.push(((-s * px + c * pz) * sxz + z).to_f32())
+        let nx = src.normals[i * 3u64].to_f64()
+        let ny = src.normals[i * 3u64 + 1u64].to_f64()
+        let nz = src.normals[i * 3u64 + 2u64].to_f64()
+        dst.normals.push((c * nx + s * nz).to_f32())
+        dst.normals.push(ny.to_f32())
+        dst.normals.push((-s * nx + c * nz).to_f32())
+        dst.uvs.push(src.uvs[i * 2u64] * 0.5 + uv_off[0])
+        dst.uvs.push(src.uvs[i * 2u64 + 1u64] * 0.5 + uv_off[1])
+        i += 1u64
+    }
+    let ni = src.indices.len()
+    let k = 0u64
+    while k < ni {
+        dst.indices.push(src.indices[k] + base)
+        k += 1u64
+    }
+}
+
+/// Appends one sward blend annulus into `dst` with per-clump seed offset
+/// `seed_off` (so the main ring and feather band draw independent hashes).
+priv fn sward_append_ring(
+    mut dst: MeshBuf, src: MeshBuf, seed: u64, seed_off: u64,
+    inner_m: f64, outer_m: f64, density: f64,
+    s_in: f64, s_out: f64, y_in: f64, y_out: f64
+) -> u64 {
+    if !(inner_m > 0.0) || !(outer_m > inner_m) || !(density > 0.0) { return 0u64 }
+    let area = std.f64.PI * (outer_m * outer_m - inner_m * inner_m)
+    let n = (area * density).to_u64()
+    let clumps = sward_blend_clumps(seed, inner_m, outer_m, n, s_in, s_out, y_in, y_out)
+    let i = 0u64
+    while i < clumps.len() {
+        let c = clumps[i]
+        let tile = hash_u(seed, i + seed_off, 0x7A11u64) % 4u64
+        let to = tile % 2u64
+        let tu = tile / 2u64
+        let uv_off = [to.to_f32() * 0.5f32, tu.to_f32() * 0.5f32]
+        let cy = std.f64.cos(c.yaw)
+        let sy = std.f64.sin(c.yaw)
+        append_clump_planted(mut dst, src, cy, sy, c.x, c.z, c.scale, c.scale * c.y_k, [0.0f32, 0.0f32], uv_off)
+        i += 1u64
+    }
+    clumps.len()
+}
+
+/// Sward blend ring mesh (v0.9.0): `density` clumps/m² of the 16-tri
+/// 8-blade low clump scattered through `[inner_m, outer_m]`, scale ramping
+/// `s_in -> s_out` and vertical squash `y_in -> y_out` outward so the ring
+/// melts into the terrain texture at its outer edge instead of ending on a
+/// visible step. Uses the 2×2 `ATLAS_BLADE_GEO` tiles (per-clump tile pick).
+/// Base y = 0 (the app seats it on terrain height). Deterministic; bad rings
+/// return an empty mesh.
+pub fn sward_blend_mesh(
+    seed: u64, inner_m: f64, outer_m: f64, density: f64,
+    s_in: f64, s_out: f64, y_in: f64, y_out: f64
+) -> ClumpMesh {
+    let dst = mesh_new()
+    let src = blade_clump_mesh16(seed)
+    let n = sward_append_ring(mut dst, src.mesh, seed, 0u64, inner_m, outer_m, density, s_in, s_out, y_in, y_out)
+    ClumpMesh { mesh: dst, seed: seed, atlas: ATLAS_BLADE_GEO, kind: 0u64, cards: n, height: blade_clump_height(seed, 0u64) }
+}
+
+/// Default v0.9 sward blend ring (12–22 m, 3.0 clumps/m², scale 0.88 → 0.52,
+/// vertical squash 1.0 → 0.42): the 0V recipe body. Pair with
+/// `sward_blend_feather_mesh` or use `sward_blend_ring_all`.
+pub fn sward_blend_ring(seed: u64) -> ClumpMesh {
+    sward_blend_mesh(seed, SWARD_BLEND_INNER_M, SWARD_BLEND_OUTER_M, SWARD_BLEND_DENSITY,
+        SWARD_BLEND_SCALE_IN, SWARD_BLEND_SCALE_OUT, SWARD_BLEND_Y_IN, SWARD_BLEND_Y_OUT)
+}
+
+/// Default v0.9 feather band (22–26 m, 0.9 clumps/m², scale 0.52 → 0.34,
+/// squash 0.42 → 0.18) that flattens the 22 m boundary into the terrain.
+pub fn sward_blend_feather_mesh(seed: u64) -> ClumpMesh {
+    sward_blend_mesh(seed, SWARD_FEATHER_INNER_M, SWARD_FEATHER_OUTER_M, SWARD_FEATHER_DENSITY,
+        SWARD_FEATHER_SCALE_IN, SWARD_FEATHER_SCALE_OUT, SWARD_FEATHER_Y_IN, SWARD_FEATHER_Y_OUT)
+}
+
+/// Default v0.9 sward blend as one mesh: the 12–22 m 3.0/m² ring plus the
+/// 22–26 m 0.9/m² feather band. Base y = 0.
+pub fn sward_blend_ring_all(seed: u64) -> ClumpMesh {
+    let dst = mesh_new()
+    let src = blade_clump_mesh16(seed)
+    let n1 = sward_append_ring(mut dst, src.mesh, seed, 0u64,
+        SWARD_BLEND_INNER_M, SWARD_BLEND_OUTER_M, SWARD_BLEND_DENSITY,
+        SWARD_BLEND_SCALE_IN, SWARD_BLEND_SCALE_OUT, SWARD_BLEND_Y_IN, SWARD_BLEND_Y_OUT)
+    let n2 = sward_append_ring(mut dst, src.mesh, seed, 0x30000u64,
+        SWARD_FEATHER_INNER_M, SWARD_FEATHER_OUTER_M, SWARD_FEATHER_DENSITY,
+        SWARD_FEATHER_SCALE_IN, SWARD_FEATHER_SCALE_OUT, SWARD_FEATHER_Y_IN, SWARD_FEATHER_Y_OUT)
+    ClumpMesh { mesh: dst, seed: seed, atlas: ATLAS_BLADE_GEO, kind: 0u64, cards: n1 + n2, height: blade_clump_height(seed, 0u64) }
+}
+
+// ---------------------------------------------------------------- dry tufts
+
+/// Dry bunchgrass/sage tuft: three crossed alpha quads (`6` tris) around a
+/// vertical axis, up-biased normals, base exactly at y = 0, height 0.32–0.58 m,
+/// sampling one 2×2 tile of the 512² dry shrub atlas (`ATLAS_SHRUB_DRY`). Cheap
+/// enough to scatter 300+ within 80 m on the Golden scrub view.
+pub fn dry_tuft_mesh(seed: u64) -> GrassTuftMesh {
+    let m = mesh_new()
+    let h = 0.32 + 0.26 * hash_unit(seed, 1u64, 0x0D11u64)
+    let w = 0.42 + 0.26 * hash_unit(seed, 2u64, 0x0D11u64)
+    let tile = hash_u(seed, 3u64, 0x0D22u64) % 4u64
+    let to = tile % 2u64
+    let tu = tile / 2u64
+    let u0 = to.to_f64() * 0.5
+    let v0 = tu.to_f64() * 0.5
+    let rot = hash_unit(seed, 4u64, 0x0D33u64) * TAU
+    let q = 0u64
+    while q < 3u64 {
+        let az = rot + q.to_f64() * (std.f64.PI / 3.0)
+        let dx = std.f64.cos(az) * w * 0.5
+        let dz = std.f64.sin(az) * w * 0.5
+        let lean_x = std.f64.cos(az + 1.2) * h * 0.18
+        let lean_z = std.f64.sin(az + 1.2) * h * 0.18
+        let p0 = v3(-dx, 0.0, -dz)
+        let p1 = v3(dx, 0.0, dz)
+        let p2 = v3(dx + lean_x, h, dz + lean_z)
+        let p3 = v3(-dx + lean_x, h, -dz + lean_z)
+        let nrm = v3(std.f64.cos(az + 1.5707963267948966), 0.55, std.f64.sin(az + 1.5707963267948966))
+        let ua = [u0.to_f32(), (v0 + 0.5).to_f32()]
+        let ub = [(u0 + 0.5).to_f32(), (v0 + 0.5).to_f32()]
+        let uc = [(u0 + 0.5).to_f32(), v0.to_f32()]
+        let ud = [u0.to_f32(), v0.to_f32()]
+        m.quad(p0, p1, p2, p3, nrm, ua, ub, uc, ud)
+        q += 1u64
+    }
+    GrassTuftMesh { mesh: m, seed: seed, atlas: ATLAS_SHRUB_DRY }
+}
+
+priv fn append_dry_tuft(
+    mut dst: MeshBuf, src: MeshBuf, c: f64, s: f64, x: f64, y: f64, z: f64, sc: f64
+) -> () {
+    let base = (dst.positions.len() / 3u64).to_u32()
+    let nv = src.positions.len() / 3u64
+    let i = 0u64
+    while i < nv {
+        let px = src.positions[i * 3u64].to_f64()
+        let py = src.positions[i * 3u64 + 1u64].to_f64()
+        let pz = src.positions[i * 3u64 + 2u64].to_f64()
+        dst.positions.push(((c * px + s * pz) * sc + x).to_f32())
+        dst.positions.push((py * sc + y).to_f32())
+        dst.positions.push(((-s * px + c * pz) * sc + z).to_f32())
+        let nx = src.normals[i * 3u64].to_f64()
+        let ny = src.normals[i * 3u64 + 1u64].to_f64()
+        let nz = src.normals[i * 3u64 + 2u64].to_f64()
+        dst.normals.push((c * nx + s * nz).to_f32())
+        dst.normals.push(ny.to_f32())
+        dst.normals.push((-s * nx + c * nz).to_f32())
+        dst.uvs.push(src.uvs[i * 2u64])
+        dst.uvs.push(src.uvs[i * 2u64 + 1u64])
+        i += 1u64
+    }
+    let ni = src.indices.len()
+    let k = 0u64
+    while k < ni {
+        dst.indices.push(src.indices[k] + base)
+        k += 1u64
+    }
+}
+
+/// Merged dry-tuft scatter mesh: one `dry_tuft_mesh` per `[x, y, z]` position
+/// (base seated at the position's y), yaw and scale varied per instance, 6
+/// tris each. Returns a single `GrassTuftMesh` on `ATLAS_SHRUB_DRY` (one draw
+/// for the whole Golden ground-cover field). Deterministic for
+/// `(seed, positions)`.
+pub fn dry_tufts_mesh(seed: u64, positions: Vec<[f64; 3]>) -> GrassTuftMesh {
+    let dst = mesh_new()
+    let i = 0u64
+    while i < positions.len() {
+        let pos = positions[i]
+        let t = dry_tuft_mesh(seed + i * 2_654_435_761u64)
+        let yaw = hash_unit(seed, i, 0x0D44u64) * TAU
+        let cy = std.f64.cos(yaw)
+        let sy = std.f64.sin(yaw)
+        let sc = 0.82 + 0.42 * hash_unit(seed, i, 0x0D55u64)
+        append_dry_tuft(mut dst, t.mesh, cy, sy, pos[0], pos[1], pos[2], sc)
+        i += 1u64
+    }
+    GrassTuftMesh { mesh: dst, seed: seed, atlas: ATLAS_SHRUB_DRY }
+}
+
+/// Dry-cover scatter densities (v0.9.0): a cell with mapped scrub
+/// (`scrub_frac >= SCRUB_MIN_FRAC` = 0.15) gets `DRY_SCRUB_DENSITY = 0.030`
+/// tufts/m², any other dry-biome cell `DRY_BIOME_DENSITY = 0.015`/m².
+pub const DRY_SCRUB_DENSITY: f64 = 0.030
+pub const DRY_BIOME_DENSITY: f64 = 0.015
+
+/// Tuft count for an area from the dry-cover density rule:
+/// `dry_scatter_count(area_m2, scrub_frac)` → `floor(area * 0.030)` when
+/// `scrub_frac >= 0.15`, else `floor(area * 0.015)`. Within 80 m
+/// (area ≈ 20,106 m²): **301** dry-biome (0.015/m²) / **603** scrub
+/// (0.030/m²). Caller applies the dry-biome gate via
+/// `dry_tuft_scatter_for_cell` when tufts must not appear on non-dry sites.
+pub fn dry_scatter_count(area_m2: f64, scrub_frac: f64) -> u64 {
+    if !(area_m2 > 0.0) { return 0u64 }
+    let density = if scrub_frac >= SCRUB_MIN_FRAC { DRY_SCRUB_DENSITY } else { DRY_BIOME_DENSITY }
+    (area_m2 * density).to_u64()
+}
+
+/// Number of dry tufts to scatter within `dist_m` of the camera for a cell:
+/// `0.030/m²` when `shrub_frac >= 0.15`, else `0.015/m²` only on a dry biome
+/// (`dry_biome`), 0 otherwise; capped at `cap`. 80 m on a dry biome → 301.
+pub fn dry_tuft_scatter_for_cell(
+    shrub_frac: f64, dry_biome: bool, dist_m: f64, cap: u64
+) -> u64 {
+    if cap == 0u64 || !(dist_m > 0.0) { return 0u64 }
+    let mut_d: f64 = 0.0
+    if shrub_frac >= SCRUB_MIN_FRAC { mut_d = DRY_SCRUB_DENSITY }
+    else if dry_biome { mut_d = DRY_BIOME_DENSITY }
+    let density = mut_d
+    if density <= 0.0 { return 0u64 }
+    let n = (std.f64.PI * dist_m * dist_m * density).to_u64()
+    if n > cap { cap } else { n }
+}
+
+/// Clustered dry-tuft scatter: `clusters` patch centres on a golden-angle
+/// spiral inside `dist_m - 4`, each carrying 4–9 tufts within a 2–4 m radius
+/// with jittered angle/offset (natural bunching instead of an even
+/// salt-and-pepper field). Returns `[x, y, z]` at y = 0.
+pub fn dry_tuft_positions_clustered(seed: u64, dist_m: f64, clusters: u64) -> Vec<[f64; 3]> {
+    let out = Vec.with_capacity<[f64; 3]>(clusters * 9u64)
+    if clusters == 0u64 || !(dist_m > 4.0) { return out }
+    let golden = 2.399963229728653
+    let ci = 0u64
+    while ci < clusters {
+        let u = std.f64.sqrt((ci.to_f64() + 0.5) / clusters.to_f64())
+        let r = u * (dist_m - 4.0)
+        let az = ci.to_f64() * golden + hash_unit(seed, ci, 0xD100u64) * 0.5
+        let cx = std.f64.cos(az) * r
+        let cz = std.f64.sin(az) * r
+        let nn = 4u64 + (hash_u(seed, ci, 0xD101u64) % 6u64)
+        let k = 0u64
+        while k < nn {
+            let rr = 0.6 + 3.2 * hash_unit(seed, ci * 17u64 + k, 0xD102u64)
+            let aa = hash_unit(seed, ci * 31u64 + k, 0xD103u64) * TAU
+            out.push([cx + std.f64.cos(aa) * rr, 0.0, cz + std.f64.sin(aa) * rr])
+            k += 1u64
+        }
+        ci += 1u64
+    }
+    out
+}
+
+/// Deterministic dry-tuft scatter positions (golden-angle spiral, jittered
+/// radius/angle) in a disc of `dist_m` around the observer.
+pub fn dry_tuft_positions(seed: u64, dist_m: f64, n: u64) -> Vec<[f64; 3]> {
+    let out = Vec.with_capacity<[f64; 3]>(n)
+    if n == 0u64 || !(dist_m > 0.0) { return out }
+    let golden = 2.399963229728653
+    let i = 0u64
+    while i < n {
+        let u = std.f64.sqrt((i.to_f64() + 0.5) / n.to_f64())
+        let r = u * dist_m
+        let az = i.to_f64() * golden + hash_unit(seed, i, 0x0D99u64) * 0.4
+        out.push([std.f64.cos(az) * r, 0.0, std.f64.sin(az) * r])
+        i += 1u64
+    }
+    out
+}
+
+// ---------------------------------------------------------------- dry rocks
+
+/// Dry rock scatter density (v0.9.0): `0.0009` rocks/m² → **18** rocks within
+/// 80 m, scattered with `dry_rock_positions` and drawn with the existing
+/// 110-tri `rock_mesh` (`ATLAS_ROCK`).
+pub const DRY_ROCK_DENSITY: f64 = 0.0009
+
+/// Rock count for an area: `floor(area_m2 * 0.0009)` → 18 within 80 m.
+pub fn dry_rock_scatter_count(area_m2: f64) -> u64 {
+    if !(area_m2 > 0.0) { return 0u64 }
+    (area_m2 * DRY_ROCK_DENSITY).to_u64()
+}
+
+/// Deterministic dry-rock scatter positions (golden-angle spiral, jittered
+/// radius/angle) in a disc of `dist_m`, y = 0.
+pub fn dry_rock_positions(seed: u64, dist_m: f64, n: u64) -> Vec<[f64; 3]> {
+    let out = Vec.with_capacity<[f64; 3]>(n)
+    if n == 0u64 || !(dist_m > 0.0) { return out }
+    let golden = 2.399963229728653
+    let i = 0u64
+    while i < n {
+        let u = std.f64.sqrt((i.to_f64() + 0.5) / n.to_f64())
+        let r = u * dist_m * (0.62 + 0.38 * hash_unit(seed, i, 0x0D66u64))
+        let az = i.to_f64() * golden + hash_unit(seed, i, 0x0D77u64) * 0.5
+        out.push([std.f64.cos(az) * r, 0.0, std.f64.sin(az) * r])
+        i += 1u64
+    }
+    out
+}
+
+// ---------------------------------------------------------------- seasonal tint
+
+/// Season codes for `seasonal_tint`: 0 summer (the only implemented season),
+/// 1 autumn, 2 late autumn / leafless-brown.
+pub const SEASON_SUMMER: u64 = 0u64
+pub const SEASON_AUTUMN: u64 = 1u64
+pub const SEASON_LATE: u64 = 2u64
+
+/// True only for `SEASON_SUMMER`: autumn/late are **unimplemented** (spike 0V
+/// NO-GO as a linear multiply — a green scanned leaf atlas only turns
+/// olive/chartreuse; needs baked autumn atlas variants or a blend-to-colour
+/// material term; see KI-49).
+pub fn seasonal_tint_implemented(season: u64) -> bool {
+    season == SEASON_SUMMER
+}
+
+/// Shipped seasonal card tint for `species`: **summer = identity**
+/// (`[1, 1, 1]`, default path unchanged); autumn/late return identity because
+/// they are unimplemented (NO-GO, see KI-49). The tested candidate multipliers
+/// live in `seasonal_tint_table` as data only.
+pub fn seasonal_tint(species: u64, season: u64) -> [f32; 3] {
+    let _ = species
+    let _ = season
+    [1.0f32, 1.0f32, 1.0f32]
+}
+
+/// Data-only seasonal card tint table tested in spike 0V (linear multipliers
+/// on the leaf atlas albedo): summer identity; broadleaf autumn
+/// `[2.10, 1.45, 0.52]` / late `[1.95, 1.10, 0.38]`; maple `[2.30, 1.25, 0.42]`
+/// / `[2.05, 0.95, 0.32]`; conifer `[0.96, 0.98, 0.94]` / `[0.90, 0.93, 0.90]`;
+/// pine `[0.98, 0.98, 0.90]` / `[0.93, 0.93, 0.86]`; columnar `[1.02, 0.90,
+/// 0.58]` / `[0.96, 0.82, 0.52]`; shrub `[1.20, 1.00, 0.55]` / `[1.14, 0.90,
+/// 0.48]`. **Autumn/late are NOT wired** — vision rated them 2/5 (olive, not
+/// golden/rust); kept as data for a future baked autumn atlas.
+pub fn seasonal_tint_table(species: u64, season: u64) -> [f32; 3] {
+    let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
+    if season == SEASON_AUTUMN {
+        if sp == SPECIES_BROADLEAF { return [2.10f32, 1.45f32, 0.52f32] }
+        if sp == SPECIES_MAPLE { return [2.30f32, 1.25f32, 0.42f32] }
+        if sp == SPECIES_CONIFER { return [0.96f32, 0.98f32, 0.94f32] }
+        if sp == SPECIES_PINE { return [0.98f32, 0.98f32, 0.90f32] }
+        if sp == SPECIES_COLUMNAR { return [1.02f32, 0.90f32, 0.58f32] }
+        if sp == SPECIES_SHRUB { return [1.20f32, 1.00f32, 0.55f32] }
+        return [1.0f32, 1.0f32, 1.0f32]
+    }
+    if season == SEASON_LATE {
+        if sp == SPECIES_BROADLEAF { return [1.95f32, 1.10f32, 0.38f32] }
+        if sp == SPECIES_MAPLE { return [2.05f32, 0.95f32, 0.32f32] }
+        if sp == SPECIES_CONIFER { return [0.90f32, 0.93f32, 0.90f32] }
+        if sp == SPECIES_PINE { return [0.93f32, 0.93f32, 0.86f32] }
+        if sp == SPECIES_COLUMNAR { return [0.96f32, 0.82f32, 0.52f32] }
+        if sp == SPECIES_SHRUB { return [1.14f32, 0.90f32, 0.48f32] }
+        return [1.0f32, 1.0f32, 1.0f32]
+    }
+    [1.0f32, 1.0f32, 1.0f32]
+}
+
+/// Shipped ground/blade tint: summer identity; autumn/late unimplemented
+/// (identity). Candidate data is in `seasonal_ground_tint_table`.
+pub fn seasonal_ground_tint(season: u64) -> [f32; 3] {
+    let _ = season
+    [1.0f32, 1.0f32, 1.0f32]
+}
+
+/// Data-only ground tint candidates (autumn `[1.05, 0.93, 0.68]`, late
+/// `[1.00, 0.86, 0.60]`; unimplemented).
+pub fn seasonal_ground_tint_table(season: u64) -> [f32; 3] {
+    if season == SEASON_AUTUMN { return [1.05f32, 0.93f32, 0.68f32] }
+    if season == SEASON_LATE { return [1.00f32, 0.86f32, 0.60f32] }
+    [1.0f32, 1.0f32, 1.0f32]
+}
+
+/// Shipped bark tint: summer identity; autumn/late unimplemented (identity).
+pub fn seasonal_bark_tint(season: u64) -> [f32; 3] {
+    let _ = season
+    [1.0f32, 1.0f32, 1.0f32]
+}
+
+/// Data-only bark tint candidates (autumn `[0.98, 0.94, 0.88]`, late
+/// `[0.92, 0.88, 0.84]`; unimplemented).
+pub fn seasonal_bark_tint_table(season: u64) -> [f32; 3] {
+    if season == SEASON_AUTUMN { return [0.98f32, 0.94f32, 0.88f32] }
+    if season == SEASON_LATE { return [0.92f32, 0.88f32, 0.84f32] }
+    [1.0f32, 1.0f32, 1.0f32]
+}
