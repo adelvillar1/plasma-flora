@@ -49,8 +49,18 @@ dry shrub atlas, `dry_scatter_count(area, scrub_frac)` → 301 dry / 603 scrub
 within 80 m, `dry_tufts_mesh` merged scatter, `dry_rock_positions` / 18 rocks),
 and the **data-only seasonal tint table** (summer identity shipped; autumn/late
 marked unimplemented per spike 0V NO-GO).
+**v1.0.0** (Wave 14, spike 0V2) adds the **hero v10 two-level tree**
+(`HeroLevel.Full` / `.Light` via `build_tree_v10_hero(species, seed, level)`:
+shared wood skeleton with 1,500 fill twigs, `tree_skeleton_hash` invariant,
+two-scale cards every 4th ×1.6, per-species card size (`hero10_size_k`), card
+targets k=5/4 broadleaf+maple and k=6/5 conifer, Light cards an exact prefix
+subset of Full; full 33.7–37.8k tris ≤ 40k, sky gap 23.1–26.0 %, pop 1.09 DN at
+12 m / 0.21 DN at 25 m), the **sward horizon band** (`sward_feather_band_mesh`,
+22–40 m at 0.3 clumps/m², 1,051 clumps / 16,816 tris, `1/r` height ramp
+0.42 → 0.231, `sward_band_colour` terrain albedo match ×1.12 gain), and
+`crown_gap_probe_cards` for the hero atlas.
 
-Status: **v0.9.0** (Blood 0.0.19). Pure data library: no `needs`, no failures,
+Status: **v1.0.0** (Blood 0.0.19). Pure data library: no `needs`, no failures,
 no I/O, no GPU dependency. Dependencies `geom` and `png` (`Dep { name: "geom" }`,
 `Dep { name: "png" }`). No app/sky vocabulary.
 
@@ -449,8 +459,15 @@ ships as the recommended one):
   updates `texture_memory_total` to 67,371,008 B (v0.8 numbers otherwise
   frozen). `--tiles-dir` now writes the **29-PNG** bake matrix (29 PNG,
   17,360,297 PNG bytes, 67,371,008 decoded bytes = 64.25 MiB) + `manifest.tsv`
-  + `NOTES.md`. **73 tests** pass on a fresh workspace copy (`blood check .` +
+  + `NOTES.md`. **78 tests** pass on a fresh workspace copy (`blood check .` +
   `BLOOD_NO_VERDICT_CACHE=1 blood test . --release`).
+- **v1.0.0 fixtures/tests/docs:** `flora_v10_measured.json` (18 hero v10 rows =
+  3 species × seeds 137/157/177 × full/light with bark/card/total tris and
+  skeleton hash; `sward_horizon` clumps/tris/1/r heights/delta vs v9 feather;
+  `band_tint` white/black/grey128 synthetic references); tests add 5 (hero
+  v10 table + skeleton hash + prefix subset, silhouette gap band on the baked
+  hero atlas, sward horizon counts/heights/determinism, band tint
+  clamps/fixture ground tile, measured fixture) → **78 tests**.
 
 ## Contract
 
@@ -726,6 +743,83 @@ Summer is identity; autumn/late are marked unimplemented (spike 0V NO-GO:
 rust; needs baked autumn atlas variants or a blend-to-colour material term).
 `seasonal_tint` returns identity for every season so consumers cannot
 accidentally ship the unimplemented path.
+
+### v1.0.0 hero v10, sward horizon and band tint
+
+**API (all in `namespace flora`; `src/growth.blood`, `src/hero.blood`):**
+
+- Hero v10 (`src/growth.blood`):
+  - `HeroLevel { Full, Light }` (`hero_level_code(level) -> u64` 0/1).
+  - `build_tree_v10_hero(species, seed, level) -> TreeParts` — the shipped
+    recipe. `Full` = 1,500 fill-twig cap, per-species card size
+    `hero10_size_k` (broadleaf 0.30, maple 0.26, conifer 0.38), card target
+    `hero10_count_k` (broadleaf/maple k=5, conifer k=6; × near card target
+    4,800), two-scale mix (`HERO10_BIG_K = 1.6`, every `HERO10_BIG_EVERY = 4`th
+    card). `Light` = same skeleton, lower target (broadleaf/maple k=4, conifer
+    k=5); its card mesh is an exact **prefix subset** of `Full`'s per band.
+  - `build_tree_v10_hero_cfg(species, seed, count_k, size_k, twig_cap, big_k,
+    big_every) -> TreeParts` — tuning entry for sweeps.
+  - `hero_v10_structure(species, seed, level) -> TreeStructure` and
+    `hero10_structure(species, seed, count_k, size_k, twig_cap, big_k,
+    big_every) -> TreeStructure` — tri/twig/card report.
+  - `tree_skeleton_hash(parts) -> u64` — FNV-1a over the bark position floats;
+    identical for `Full` and `Light` (shared-skeleton invariant; broadleaf 137 =
+    `7701540656472736065`).
+  - `hero10_size_k(species)`, `hero10_count_k(species, level)`,
+    `hero_detail_for(dist_m) -> HeroLevel` (≤ 12 m Full, else Light; NaN →
+    Light). Constants `HERO10_TWIG_CAP = 1500`, `HERO10_SIZE_K = 0.30`,
+    `HERO10_BIG_K = 1.6`, `HERO10_BIG_EVERY = 4`, `HERO10_COUNT_K_FULL = 5.0`,
+    `HERO10_COUNT_K_LIGHT = 4.0`, `HERO10_CONIFER_FULL_K = 6.0`,
+    `HERO10_CONIFER_LIGHT_K = 5.0`, `HERO10_MAX_TRIS = 40000`,
+    `HERO10_FULL_BAND_M = 12.0`, `HERO10_LIGHT_BAND_M = 25.0`.
+  - `crown_gap_probe_cards(species, seed, cards, atlas: LeafAtlas, bark_tris)
+    -> CrownGapProbe` — 3-view silhouette gap for a card mesh against a decoded
+    hero atlas (`png.decode` of `tests/fixtures/atlas_leaf_hero.png`).
+- Sward horizon (`src/hero.blood`):
+  - `sward_feather_band_mesh(seed) -> ClumpMesh` (alias `sward_horizon_mesh`) —
+    22–40 m annulus at `SWARD_HORIZON_DENSITY = 0.3` clumps/m², golden-angle
+    scatter with the `1/r` vertical squash `sward_horizon_height_k(r) =
+    clamp(0.42 · 22 / r, 0.16, 0.42)` (0.42 at 22 m → 0.231 at 40 m), scale
+    0.52 → 0.30, 16-tri low clumps on `ATLAS_BLADE_GEO` 2×2 tiles, base y = 0.
+  - `sward_horizon_clumps(seed) -> Vec<SwardClump>` (1,051 entries),
+    `sward_horizon_clump_count() -> 1051`, `sward_horizon_tris() -> 16816`,
+    constants `SWARD_HORIZON_INNER_M = 22.0`, `SWARD_HORIZON_OUTER_M = 40.0`,
+    `SWARD_HORIZON_DENSITY = 0.3`, `SWARD_HORIZON_SCALE_IN/OUT = 0.52/0.30`,
+    `SWARD_HORIZON_HEIGHT_K_IN/MIN = 0.42/0.16`.
+  - `sward_band_colour(ground_rgba, w, h) -> [f32; 3]` — mean linear albedo of
+    the lawn tile ÷ mean linear albedo of the blade atlas's opaque texels
+    (a > 128), × `SWARD_BAND_LIGHT_GAIN = 1.12`, clamped [0.30, 1.60] per
+    channel; bad/empty input → `[1, 1, 1]`. Draw the band with
+    `MeshOpts.tint = sward_band_colour(tile…)` and `cast_shadow = false`.
+
+**Tri table (measured, fixture `flora_v10_measured.json`; seeds 137/157/177):**
+
+| Species | v9 hero | v10 Full (bark + cards) | v10 Light | Full gap | Light gap |
+| --- | --- | --- | --- | --- | --- |
+| broadleaf 0 | 22,492–22,644 | **33,652 / 33,702 / 33,804** (9,652–9,804 + 24,000) | 28,852 / 28,902 / 29,004 | 23.8 % | 28.6 % |
+| maple 4 | 22,718–22,884 | **33,897 / 34,044 / 33,878** (9,897–10,044 + 24,000) | 29,097 / 29,244 / 29,078 | 23.1 % | 27.7 % |
+| conifer 1 | 22,176–22,304 | **37,784 / 37,656 / 37,778** (10,056–10,184 + 27,600) | 33,184 / 33,056 / 33,178 | 26.0 % | 28.4 % |
+
+Gap = `crown_gap_probe_cards` envelope sky gap on the baked hero atlas, gate
+15–30 % full and light; bark hash identical full vs light (broadleaf 137
+`7701540656472736065`); light band positions/normals/UVs/indices are an exact
+prefix of full (`max_diff 0`). Spike 0V2 pop: whole-frame mean |Δ| **1.09 DN**
+at 12 m (2.34 % px) and **0.21 DN** at 25 m (0.58 % px) — see KI-54/55 below.
+
+**App wiring (hysteresis note):** `veg_grid` builds one canonical `Full` mesh
+(≤ 12 m) and one `Light` mesh (12–25 m) per hero species; because the bark
+mesh is identical (`tree_skeleton_hash`), upload the bark once and swap only
+the card batches. The 12 m switch is a **density step by construction** (light
+only drops cards; no branch/card moves), so apply **hysteresis in the app:
+swap to Light at 14 m out, back to Full at 11 m in** to remove boundary
+flicker. Beyond 25 m the app keeps crown C (`build_crown_c_lod`). For the sward
+band: draw `sward_feather_band_mesh` with `MeshOpts.tint =
+sward_band_colour(terrain_lawn_tile…)`, `cast_shadow = false`; keep
+`sward_blend_ring` (12–22 m, 3.0/m²) and `sward_density_at` unchanged. Site
+tris estimate: 2 Full + 2 Light broadleaf + band ≈ **+43.2k ≤ +150k** gate.
+Spike 0V2 measured 1,051 clumps / 16,816 tris (v0.9 feather 542 / 8,672 →
+**+8,144**), band footprint 255–268 px = 0.026 % of frame, band/inner luma-std
+ratio 0.60–0.79, tint on the spike 0V lawn tile **[0.764, 0.791, 0.554]**.
 
 ### gpu3d v0.13.x material v3 recipe (named consumer)
 
@@ -1284,7 +1378,11 @@ let lod = flora.lod_for_distance(35.0, 20.0, 45.0, 90.0) // .Some(flora.LOD_MID)
 ## Testing
 
 `blood check .` then `BLOOD_NO_VERDICT_CACHE=1 blood test . --release` (from
-the repo root): **73 tests** (67 v0.8 + 6 new v0.9 tests: hero tree two-scale
+the repo root): **78 tests** (73 v0.9 + 5 new v1.0 tests: hero v10 tri table /
+shared skeleton hash / light prefix subset, silhouette gap 15–30 % on the
+baked hero atlas, sward horizon 22–40 m counts / 1/r heights / determinism,
+band tint clamps + ground-tile reference, and the `flora_v10_measured.json`
+fixture — the 73 v0.9 tests are: 67 v0.8 + 6 new v0.9 tests: hero tree two-scale
 ≤25k over three seeds + atlas slot, mid crown C count_k 1.0 tri-neutral,
 sward blend ring/feather, dry-cover counts/merged mesh/rocks, seasonal table
 implemented/data-only split, and the v9 measured + baked PNG fixtures) cover:
@@ -1311,7 +1409,19 @@ anchors).
 
 ## Limits (see `docs/known-issues.md`)
 
-v0.9.0 limits (KI-45..KI-52): the hero tree still uses the crown-C skeleton
+v1.0.0 limits (KI-53..KI-57): conifer `Light` saves little (33.1k vs 37.8k —
+bough whorls fill sparsely at k=5); the 12 m Full→Light swap is a density step
+by construction (light is a prefix subset of full, ~2.3 % px / 1.09 DN at
+12 m) so the app must apply hysteresis **14 m out / 11 m in**; the bare-rig
+hero closeup judge is unstable at 5 m (2–4/5 on the same capture, median 3;
+10 m read 4/5, v9 control 2/5) with consistent residual defects (straight
+fill-twig wires, flat repeated cards, flat lighting, sparse lower crown) — the
+Q4 gate belongs to in-app captures; `sward_band_colour` is an albedo-mean
+match + fixed 1.12 gain calibrated on one lawn tile (spike 0V tint [0.764,
+0.791, 0.554]; re-trim per biome if `lawn_tone_v7` differs); GPU deltas are
+unqualified (spike 0V2 load 4.7–26.6, site frame +0.14…+0.39 ms) and the 40 m
+band outer edge is subpixel in tested framings but a high-vantage capture may
+show a longer grass strip. v0.9.0 limits (KI-45..KI-52): the hero tree still uses the crown-C skeleton
 (bare spear limbs, ribbon fork, no fine twig network outside the 760 fill
 twigs) and two-scale cards (every 4th ×2.2) read bimodal at 5 m; the hero
 atlas is a baked CC0 ambientCG LeafSet004+005 sprig atlas (17–37 % opaque per

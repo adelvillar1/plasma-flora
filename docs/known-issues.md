@@ -1,3 +1,58 @@
+## Burn-down status (2026-12-29) — v1.0.0
+
+57 KI rows (KI-1..KI-57): 52 historical rows carried forward with v0.9.0
+status noted, 5 new rows (KI-53..KI-57), all accepted/documented, 0 open.
+Version v1.0.0 (Blood 0.0.19); evidence: fresh workspace copy `blood check .`
++ `BLOOD_NO_VERDICT_CACHE=1 blood test . --release` **78/78 passed**, fixture
+`flora_v10_measured.json`, and Wave 14 spike 0V2 scratch evidence
+`~/.hermes/cache/scratch/wave14-spike-V2/` (`SPIKE.md`, `out/probe.log`,
+`out/prototype/{growth.blood,hero.blood}`, `out/sheet_tree*.png`,
+`out/sheet_sward_*.png`).
+
+### v1.0.0 rows (new: 5)
+
+- **KI-53 — Hero v10 Light conifer saves little (Low).** Conifer `Light` is
+  33,056–33,184 tris vs `Full` 37,656–37,784 (≈ −4.6k, 12 %) because its bough
+  whorls fill sparsely at k=5 (broadleaf/maple Light saves ≈ −4.8k, 14–15 %,
+  28.9–29.2k vs 33.7–34.0k). Accepted: the conifer full build still fits ≤ 40k
+  (`HERO10_MAX_TRIS`), and the 12–25 m band uses the same shared skeleton; a
+  conifer-specific `big_k` or lower Light k is untried. `hero10_count_k`;
+  spike 0V2 `out/probe.log` §final constants.
+- **KI-54 — 12 m Full→Light swap is a density step by construction (Medium).**
+  Light is the same `crown_fill` loop with a lower card target, so its cards
+  are an exact prefix subset of Full's (positions/normals/UVs/indices match,
+  `max_diff 0`) and the bark is identical (`tree_skeleton_hash` equal) — the
+  swap only removes cards (spike 0V2 pop: whole-frame mean |Δ| **1.09 DN** at
+  12 m, 2.34 % px changed; **0.21 DN** at 25 m, 0.58 % px; no trunk/branch
+  residue). Accepted: the app must apply hysteresis **14 m out / 11 m in**
+  around the 12 m switch (`hero_detail_for` stays a pure distance rule).
+  `src/growth.blood`; spike 0V2 §2.
+- **KI-55 — Hero v10 5 m closeup judge instability / bare-rig limits
+  (Medium).** On the spike 0V2 bare flat-ground rig the same 5 m capture read
+  **2–4/5** across repeated reads (median 3) while 10 m read 4/5 and the v9
+  control read 2/5 both distances; consistent residual defects: visible
+  straight fill-twig "wires", flat repeated leaf cards, flat lighting with no
+  internal shadow/translucency, sparse lower crown. The rig has no
+  terrain/fog/env faces/contact shadows, so the Q4 ≥ 3.5 gate belongs to
+  in-app captures. `build_tree_v10_hero`; spike 0V2 §3.
+- **KI-56 — Sward band colour match calibrated on one lawn tile and a fixed
+  gain (Low).** `sward_band_colour` is mean-linear-albedo(ground tile) ÷
+  mean-linear-albedo(opaque blade texels) × `SWARD_BAND_LIGHT_GAIN = 1.12`,
+  clamped [0.30, 1.60]. The 1.12 gain was calibrated on the spike 0V lawn tile
+  (measured tint **[0.764, 0.791, 0.554]**) because the card normals catch less
+  sun than flat ground; the repo `atlas_ground.png` fixture yields [1.0460,
+  0.9107, 0.9036]. Accepted: terrain v0.7 `lawn_tone_v7` may need a per-biome
+  gain re-trim in-app (the function accepts any tile). `src/hero.blood`;
+  spike 0V2 §4.
+- **KI-57 — Hero v10 / sward horizon GPU cost unqualified; 40 m edge subpixel
+  in tested framings (Low).** Spike 0V2 GPU timings were load-contended
+  (load1 4.7–26.6, deltas flip sign between blocks; same-block app-like site
+  frame +0.14 ms, range **+0.14…+0.39 ms**; per-tree cost not separable).
+  Quiet-host ABBA and in-app `hero_trees`/`hero_bark_tris`/`hero_card_tris`
+  re-measurement are owed. The horizon band's 40 m outer edge was subpixel in
+  every 0V2 framing; a high-vantage (loop) capture may show a slightly longer
+  grass strip. `sward_feather_band_mesh`; spike 0V2 §5/§9.
+
 ## Burn-down status (2026-12-28) — v0.9.0
 
 52 KI rows (KI-1..KI-52): 44 historical rows carried forward with v0.8.0

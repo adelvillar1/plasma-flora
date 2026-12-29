@@ -477,3 +477,165 @@ pub fn seasonal_bark_tint_table(season: u64) -> [f32; 3] {
     if season == SEASON_LATE { return [0.92f32, 0.88f32, 0.84f32] }
     [1.0f32, 1.0f32, 1.0f32]
 }
+
+// ---------------------------------------------------------------- sward horizon (v1.0.0, spike 0V2)
+
+/// Sward horizon band (Wave 14 spike 0V2, flora v1.0.0): the v0.9 feather
+/// band (22-26 m at 0.9 clumps/m², 0.42 -> 0.18 squash) is replaced by a
+/// **22-40 m** band at **0.3 clumps/m²** whose clump height follows `1/r`
+/// (never taller than the 12-22 m ring, flattening as it recedes) so the
+/// rendered detail level matches the terrain texture by 40 m instead of
+/// stopping on a visible 26 m step.
+pub const SWARD_HORIZON_INNER_M: f64 = 22.0
+pub const SWARD_HORIZON_OUTER_M: f64 = 40.0
+pub const SWARD_HORIZON_DENSITY: f64 = 0.3
+pub const SWARD_HORIZON_SCALE_IN: f64 = 0.52
+pub const SWARD_HORIZON_SCALE_OUT: f64 = 0.30
+pub const SWARD_HORIZON_HEIGHT_K_IN: f64 = 0.42
+pub const SWARD_HORIZON_HEIGHT_K_MIN: f64 = 0.16
+/// Rendered-light trim on the albedo match: the low clump cards present their
+/// up-biased normals at an angle to a mid-altitude sun, so an albedo-only
+/// match rendered the band ~8 DN darker than the flat ground on the 0V2 rig
+/// (52° and 11° sun alike). The tint carries this gain so the band's rendered
+/// luma lands on the ground's; re-trim per terrain tile in the app if needed.
+pub const SWARD_BAND_LIGHT_GAIN: f64 = 1.12
+
+/// Distance-scaled clump vertical squash for the horizon band:
+/// `y_k = clamp(0.42 * 22 / r, 0.16, 0.42)` — height ∝ 1/r clamped, so clumps
+/// shrink in screen space as they recede and melt into the ground before the
+/// 40 m cutoff.
+pub fn sward_horizon_height_k(r_m: f64) -> f64 {
+    if !(r_m > 1.0) { return SWARD_HORIZON_HEIGHT_K_IN }
+    let k = SWARD_HORIZON_HEIGHT_K_IN * SWARD_HORIZON_INNER_M / r_m
+    if k > SWARD_HORIZON_HEIGHT_K_IN { return SWARD_HORIZON_HEIGHT_K_IN }
+    if k < SWARD_HORIZON_HEIGHT_K_MIN { return SWARD_HORIZON_HEIGHT_K_MIN }
+    k
+}
+
+/// Clump count of the 22-40 m horizon band at `SWARD_HORIZON_DENSITY`
+/// (3,506 m² × 0.3 = 1,051 clumps).
+pub fn sward_horizon_clump_count() -> u64 {
+    let area = std.f64.PI * (SWARD_HORIZON_OUTER_M * SWARD_HORIZON_OUTER_M - SWARD_HORIZON_INNER_M * SWARD_HORIZON_INNER_M)
+    (area * SWARD_HORIZON_DENSITY).to_u64()
+}
+
+/// Triangle count of the horizon band (`16` tris per 16-tri low clump).
+pub fn sward_horizon_tris() -> u64 {
+    sward_horizon_clump_count() * 16u64
+}
+
+/// Deterministic annular scatter for the horizon band with the `1/r` height
+/// ramp (golden-angle spiral, jittered yaw/scale, per-clump tile choice is the
+/// caller's; `ClumpMesh` helper below does it).
+pub fn sward_horizon_clumps(seed: u64) -> Vec<SwardClump> {
+    let n = sward_horizon_clump_count()
+    let out = Vec.with_capacity<SwardClump>(n)
+    if n == 0u64 { return out }
+    let r2_in = SWARD_HORIZON_INNER_M * SWARD_HORIZON_INNER_M
+    let r2_out = SWARD_HORIZON_OUTER_M * SWARD_HORIZON_OUTER_M
+    let golden = 2.399963229728653
+    let i = 0u64
+    while i < n {
+        let u = (i.to_f64() + 0.5) / n.to_f64()
+        let r = std.f64.sqrt(r2_in + (r2_out - r2_in) * u)
+        let az = i.to_f64() * golden + hash_unit(seed, i, 0x5A9Du64) * 0.35
+        let t = (r - SWARD_HORIZON_INNER_M) / (SWARD_HORIZON_OUTER_M - SWARD_HORIZON_INNER_M)
+        let sc = SWARD_HORIZON_SCALE_IN + (SWARD_HORIZON_SCALE_OUT - SWARD_HORIZON_SCALE_IN) * t
+        out.push(SwardClump {
+            x: std.f64.cos(az) * r,
+            z: std.f64.sin(az) * r,
+            yaw: hash_unit(seed, i, 0x51A2u64) * TAU,
+            scale: sc * (0.86 + 0.28 * hash_unit(seed, i, 0x5C11u64)),
+            y_k: sward_horizon_height_k(r),
+        })
+        i += 1u64
+    }
+    out
+}
+
+/// Horizon band as one merged mesh (v1.0.0): 16-tri low clumps on the
+/// `ATLAS_BLADE_GEO` 2x2 tiles, base y = 0, `1/r` height ramp. Deterministic.
+/// Primary v1.0.0 name (`sward_feather_band_mesh`); the app draws it with
+/// `MeshOpts.tint = sward_band_colour(terrain_lawn_tile, w, h)` and
+/// `cast_shadow = false`. `sward_horizon_mesh` is the equivalent alias.
+pub fn sward_feather_band_mesh(seed: u64) -> ClumpMesh {
+    let dst = mesh_new()
+    let src = blade_clump_mesh16(seed)
+    let clumps = sward_horizon_clumps(seed)
+    let i = 0u64
+    while i < clumps.len() {
+        let c = clumps[i]
+        let tile = hash_u(seed, i + 0x40000u64, 0x7A11u64) % 4u64
+        let to = tile % 2u64
+        let tu = tile / 2u64
+        let uv_off = [to.to_f32() * 0.5f32, tu.to_f32() * 0.5f32]
+        let cy = std.f64.cos(c.yaw)
+        let sy = std.f64.sin(c.yaw)
+        append_clump_planted(mut dst, src.mesh, cy, sy, c.x, c.z, c.scale, c.scale * c.y_k, [0.0f32, 0.0f32], uv_off)
+        i += 1u64
+    }
+    ClumpMesh { mesh: dst, seed: seed, atlas: ATLAS_BLADE_GEO, kind: 0u64, cards: clumps.len(), height: blade_clump_height(seed, 0u64) }
+}
+
+/// Alias of `sward_feather_band_mesh` (spike 0V2 name).
+pub fn sward_horizon_mesh(seed: u64) -> ClumpMesh {
+    sward_feather_band_mesh(seed)
+}
+
+priv fn srgb_lin_h(c8: u8) -> f64 {
+    let c = c8.to_f64() / 255.0
+    if c <= 0.04045 { c / 12.92 } else { std.f64.pow((c + 0.055) / 1.055, 2.4) }
+}
+
+/// Terrain sward colour match for the horizon band: mean linear albedo of the
+/// terrain lawn tile (`ground_rgba`, RGBA8 sRGB, `w*h*4` bytes) divided by the
+/// mean linear albedo of the opaque texels of the blade atlas the clumps
+/// sample, × `SWARD_BAND_LIGHT_GAIN` (1.12), clamped to `[0.30, 1.60]` per
+/// channel. Multiply into the clump `MeshOpts.tint` so the band's average
+/// colour lands on the ground it grows from instead of reading as a separate
+/// green stripe. Bad/empty input → `[1, 1, 1]`.
+pub fn sward_band_colour(ground_rgba: [u8], w: u64, h: u64) -> [f32; 3] {
+    let n = w * h
+    if n == 0u64 || ground_rgba.len() < n * 4u64 { return [1.0f32, 1.0f32, 1.0f32] }
+    let mut_gr = 0.0
+    let mut_gg = 0.0
+    let mut_gb = 0.0
+    let i = 0u64
+    while i < n {
+        mut_gr += srgb_lin_h(ground_rgba[i * 4u64])
+        mut_gg += srgb_lin_h(ground_rgba[i * 4u64 + 1u64])
+        mut_gb += srgb_lin_h(ground_rgba[i * 4u64 + 2u64])
+        i += 1u64
+    }
+    let inv = 1.0 / n.to_f64()
+    let gr = mut_gr * inv
+    let gg = mut_gg * inv
+    let gb = mut_gb * inv
+    let al = blade_geo_atlas()
+    let an = al.w * al.h
+    let mut_ar = 0.0
+    let mut_ag = 0.0
+    let mut_ab = 0.0
+    let mut_cnt = 0u64
+    let j = 0u64
+    while j < an {
+        if al.rgba[j * 4u64 + 3u64] > 128u8 {
+            mut_ar += srgb_lin_h(al.rgba[j * 4u64])
+            mut_ag += srgb_lin_h(al.rgba[j * 4u64 + 1u64])
+            mut_ab += srgb_lin_h(al.rgba[j * 4u64 + 2u64])
+            mut_cnt += 1u64
+        }
+        j += 1u64
+    }
+    if mut_cnt == 0u64 { return [1.0f32, 1.0f32, 1.0f32] }
+    let ai = 1.0 / mut_cnt.to_f64()
+    let tr = gr / std.f64.max(mut_ar * ai, 1.0e-4)
+    let tg = gg / std.f64.max(mut_ag * ai, 1.0e-4)
+    let tb = gb / std.f64.max(mut_ab * ai, 1.0e-4)
+    [cclamp_f32(tr * SWARD_BAND_LIGHT_GAIN, 0.30, 1.60), cclamp_f32(tg * SWARD_BAND_LIGHT_GAIN, 0.30, 1.60), cclamp_f32(tb * SWARD_BAND_LIGHT_GAIN, 0.30, 1.60)]
+}
+
+priv fn cclamp_f32(x: f64, lo: f64, hi: f64) -> f32 {
+    let v = if x < lo { lo } else if x > hi { hi } else { x }
+    v.to_f32()
+}

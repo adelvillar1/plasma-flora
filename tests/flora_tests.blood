@@ -6101,3 +6101,293 @@ test "fixtures: v9 measured hero/mid/sward/dry/seasonal + baked hero leaf atlas 
         assert srcs.contains("df586bcb4745529b97535bc7d2e2fbe0561df7b42c5caf69828b696ef938ef14")
     }
 }
+
+// ---------------------------------------------------------------- v1.0.0 (Wave 14)
+
+test "v1.0 hero v10: constants, ≤40k tris per species, shared skeleton, light prefix subset, determinism" {
+    // Constants (spike 0V2 shipped recipe).
+    assert HERO10_TWIG_CAP == 1500u64
+    assert approx(HERO10_SIZE_K, 0.30, 1.0e-9)
+    assert approx(HERO10_BIG_K, 1.6, 1.0e-9) && HERO10_BIG_EVERY == 4u64
+    assert approx(HERO10_COUNT_K_FULL, 5.0, 1.0e-9) && approx(HERO10_COUNT_K_LIGHT, 4.0, 1.0e-9)
+    assert approx(HERO10_CONIFER_FULL_K, 6.0, 1.0e-9) && approx(HERO10_CONIFER_LIGHT_K, 5.0, 1.0e-9)
+    assert HERO10_MAX_TRIS == 40000u64
+    assert approx(HERO10_FULL_BAND_M, 12.0, 1.0e-9) && approx(HERO10_LIGHT_BAND_M, 25.0, 1.0e-9)
+    assert hero_level_code(HeroLevel.Full) == 0u64 && hero_level_code(HeroLevel.Light) == 1u64
+    assert approx(hero10_size_k(SPECIES_BROADLEAF), 0.30, 1.0e-9)
+    assert approx(hero10_size_k(SPECIES_MAPLE), 0.26, 1.0e-9)
+    assert approx(hero10_size_k(SPECIES_CONIFER), 0.38, 1.0e-9)
+    assert approx(hero10_count_k(SPECIES_BROADLEAF, HeroLevel.Full), 5.0, 1.0e-9)
+    assert approx(hero10_count_k(SPECIES_BROADLEAF, HeroLevel.Light), 4.0, 1.0e-9)
+    assert approx(hero10_count_k(SPECIES_CONIFER, HeroLevel.Full), 6.0, 1.0e-9)
+    assert approx(hero10_count_k(SPECIES_CONIFER, HeroLevel.Light), 5.0, 1.0e-9)
+    assert hero_level_code(hero_detail_for(0.0)) == 0u64
+    assert hero_level_code(hero_detail_for(12.0)) == 0u64
+    assert hero_level_code(hero_detail_for(12.01)) == 1u64
+    assert hero_level_code(hero_detail_for(25.0)) == 1u64
+    // Measured tri table (spike 0V2 final constants, seeds 137/157/177).
+    let sps: [u64; 3] = [SPECIES_BROADLEAF, SPECIES_MAPLE, SPECIES_CONIFER]
+    let seeds: [u64; 3] = [137u64, 157u64, 177u64]
+    let full_tris: [u64; 9] = [33652u64, 33702u64, 33804u64, 33897u64, 34044u64, 33878u64, 37784u64, 37656u64, 37778u64]
+    let light_tris: [u64; 9] = [28852u64, 28902u64, 29004u64, 29097u64, 29244u64, 29078u64, 33184u64, 33056u64, 33178u64]
+    let si = 0u64
+    while si < 3u64 {
+        let sp = sps[si]
+        let ki = 0u64
+        while ki < 3u64 {
+            let seed = seeds[ki]
+            let idx = si * 3u64 + ki
+            let tf = build_tree_v10_hero(sp, seed, HeroLevel.Full)
+            let tf2 = build_tree_v10_hero(sp, seed, HeroLevel.Full)
+            let tl = build_tree_v10_hero(sp, seed, HeroLevel.Light)
+            let tl2 = build_tree_v10_hero(sp, seed, HeroLevel.Light)
+            assert parts_same(tf, tf2) && parts_same(tl, tl2)
+            assert tf.species == sp && tf.seed == seed && tf.lod == LOD_NEAR
+            assert tl.lod == LOD_NEAR && tl.species == sp && tl.seed == seed
+            assert tf.cards.atlas == ATLAS_LEAF_HERO && tl.cards.atlas == ATLAS_LEAF_HERO
+            assert tree_parts_tris(tf) == full_tris[idx]
+            assert tree_parts_tris(tl) == light_tris[idx]
+            assert tree_parts_tris(tf) <= HERO10_MAX_TRIS
+            assert tree_parts_tris(tl) <= HERO10_MAX_TRIS
+            // Bark identical; card target differs (24.0k/27.6k full, 19.2k/23.0k light).
+            let fcard = if sp == SPECIES_CONIFER { 27600u64 } else { 24000u64 }
+            let lcard = if sp == SPECIES_CONIFER { 23000u64 } else { 19200u64 }
+            assert tree_parts_card_tris(tf) == fcard && tree_parts_card_tris(tl) == lcard
+            assert tree_parts_bark_tris(tf) == tree_parts_bark_tris(tl)
+            assert tree_parts_bark_tris(tf) > 9500u64
+            // Shared-skeleton invariant: bark hash identical full vs light.
+            let hf = tree_skeleton_hash(tf)
+            let hl = tree_skeleton_hash(tl)
+            assert hf == hl
+            if sp == SPECIES_BROADLEAF && seed == 137u64 {
+                assert hf == 7701540656472736065u64
+            }
+            assert mesh_valid(tf.bark) && card_mesh_valid(tf.cards) && card_mesh_valid(tl.cards)
+            assert card_uvs_in_atlas(tf.cards, ATLAS_LEAF_HERO)
+            // Light cards are an exact prefix subset of full per band (max_diff 0).
+            let b = 0u64
+            while b < 4u64 {
+                let fb = card_mesh_band(tf.cards, b)
+                let lb = card_mesh_band(tl.cards, b)
+                assert lb.positions.len() <= fb.positions.len()
+                let i = 0u64
+                while i < lb.positions.len() {
+                    assert lb.positions[i] == fb.positions[i]
+                    assert lb.normals[i] == fb.normals[i]
+                    i += 1u64
+                }
+                let u = 0u64
+                while u < lb.uvs.len() {
+                    assert lb.uvs[u] == fb.uvs[u]
+                    u += 1u64
+                }
+                let j = 0u64
+                while j < lb.indices.len() {
+                    assert lb.indices[j] == fb.indices[j]
+                    j += 1u64
+                }
+                b += 1u64
+            }
+            ki += 1u64
+        }
+        si += 1u64
+    }
+    // hero_v10_structure matches the built mesh and reports the fill-twig cap.
+    let hs = hero_v10_structure(SPECIES_BROADLEAF, 137u64, HeroLevel.Full)
+    let hcfg = hero10_structure(SPECIES_BROADLEAF, 137u64, HERO10_COUNT_K_FULL, HERO10_SIZE_K, HERO10_TWIG_CAP, HERO10_BIG_K, HERO10_BIG_EVERY)
+    assert hs.bark_tris == hcfg.bark_tris && hs.card_tris == hcfg.card_tris && hs.twigs == hcfg.twigs
+    assert hs.bark_tris == 9652u64 && hs.card_tris == 24000u64 && hs.cards == 12000u64
+    assert hs.twigs <= HERO10_TWIG_CAP
+    let hfl = hero_v10_structure(SPECIES_BROADLEAF, 137u64, HeroLevel.Light)
+    assert hfl.bark_tris == hs.bark_tris && hfl.card_tris == 19200u64
+    // v0.9 hero recipe stays frozen (v0.9 constants and tri counts unchanged).
+    assert HERO_CARD_TARGET_K == 3.6 && HERO_TWIG_CAP == 760u64 && HERO_BIG_K == 2.2 && HERO_BIG_EVERY == 4u64
+    let v9 = build_tree_v9_hero(SPECIES_BROADLEAF, 137u64)
+    assert tree_parts_tris(v9) == 22492u64
+    assert tree_parts_bark_tris(v9) == 5212u64 && tree_parts_card_tris(v9) == 17280u64
+    let v9b = build_tree_v9_hero_cfg(SPECIES_BROADLEAF, 137u64, HERO_CARD_TARGET_K, HERO_SIZE_K, HERO_TWIG_CAP)
+    assert parts_same(v9, v9b)
+    let v9t = build_tree_v9_hero_two_scale(SPECIES_BROADLEAF, 137u64, HERO_CARD_TARGET_K, HERO_SIZE_K, HERO_TWIG_CAP, HERO_BIG_K, HERO_BIG_EVERY)
+    assert tree_parts_tris(v9t) == 22492u64
+}
+
+test "v1.0 silhouette gap: hero v10 full/light in 15-30% band with baked hero atlas" {
+    provide { std.sys.Host } {
+        let fb = std.sys.Fs.read("tests/fixtures/atlas_leaf_hero.png")?
+        let img = png.decode(fb.view_of())?
+        assert img.w == 1024u64 && img.h == 1024u64
+        let al = LeafAtlas { kind: ATLAS_LEAF_HERO, w: img.w, h: img.h, tiles_x: 4u64, tiles_y: 4u64, rgba: img.rgba.clone() }
+        let sps: [u64; 3] = [SPECIES_BROADLEAF, SPECIES_MAPLE, SPECIES_CONIFER]
+        let full_gap: [f64; 3] = [0.23829385408820333, 0.23065158749253536, 0.26004378499916475]
+        let light_gap: [f64; 3] = [0.28571724169011237, 0.27732312913678275, 0.28382582757409097]
+        let si = 0u64
+        while si < 3u64 {
+            let sp = sps[si]
+            let tf = build_tree_v10_hero(sp, 137u64, HeroLevel.Full)
+            let tl = build_tree_v10_hero(sp, 137u64, HeroLevel.Light)
+            let gf = crown_gap_probe_cards(sp, 137u64, tf.cards, al, mesh_tris(tf.bark))
+            let gl = crown_gap_probe_cards(sp, 137u64, tl.cards, al, mesh_tris(tl.bark))
+            assert approx(gf.gap_mean, full_gap[si], 1.0e-9)
+            assert approx(gl.gap_mean, light_gap[si], 1.0e-9)
+            assert gf.gap_mean >= 0.15 && gf.gap_mean <= 0.30
+            assert gl.gap_mean >= 0.15 && gl.gap_mean <= 0.30
+            assert gf.gap_front >= 0.0 && gf.gap_front <= 1.0
+            assert gf.gap_side >= 0.0 && gf.gap_side <= 1.0
+            assert gf.gap_diag >= 0.0 && gf.gap_diag <= 1.0
+            assert gf.coverage_mean >= 0.0 && gf.coverage_mean <= 1.0
+            assert gl.coverage_mean >= 0.0 && gl.coverage_mean <= 1.0
+            assert gf.card_tris == tree_parts_card_tris(tf) && gf.bark_tris == mesh_tris(tf.bark)
+            assert gl.card_tris == tree_parts_card_tris(tl) && gl.bark_tris == mesh_tris(tl.bark)
+            assert gl.gap_mean > gf.gap_mean
+            si += 1u64
+        }
+    }
+}
+
+test "v1.0 sward horizon: 22-40 m @ 0.3/m², 1/r height, 1051 clumps / 16,816 tris, determinism" {
+    assert approx(SWARD_HORIZON_INNER_M, 22.0, 1.0e-9) && approx(SWARD_HORIZON_OUTER_M, 40.0, 1.0e-9)
+    assert approx(SWARD_HORIZON_DENSITY, 0.3, 1.0e-9)
+    assert approx(SWARD_HORIZON_SCALE_IN, 0.52, 1.0e-9) && approx(SWARD_HORIZON_SCALE_OUT, 0.30, 1.0e-9)
+    assert approx(SWARD_HORIZON_HEIGHT_K_IN, 0.42, 1.0e-9) && approx(SWARD_HORIZON_HEIGHT_K_MIN, 0.16, 1.0e-9)
+    assert approx(SWARD_BAND_LIGHT_GAIN, 1.12, 1.0e-9)
+    assert approx(sward_horizon_height_k(22.0), 0.42, 1.0e-9)
+    assert approx(sward_horizon_height_k(26.0), 0.3553846153846154, 1.0e-9)
+    assert approx(sward_horizon_height_k(30.0), 0.308, 1.0e-9)
+    assert approx(sward_horizon_height_k(34.0), 0.27176470588235296, 1.0e-9)
+    assert approx(sward_horizon_height_k(40.0), 0.231, 1.0e-9)
+    assert approx(sward_horizon_height_k(50.0), 0.1848, 1.0e-9)
+    assert approx(sward_horizon_height_k(200.0), 0.16, 1.0e-9)
+    assert approx(sward_horizon_height_k(0.5), 0.42, 1.0e-9)
+    assert sward_horizon_clump_count() == 1051u64
+    assert sward_horizon_tris() == 16816u64
+    assert sward_horizon_tris() == sward_horizon_clump_count() * 16u64
+    // Clumps: 1,051 golden-angle annulus entries, radius 22-40 m, 1/r height.
+    let cl = sward_horizon_clumps(7u64)
+    assert cl.len() == 1051u64
+    let i = 0u64
+    while i < cl.len() {
+        let c = cl[i]
+        let r = std.f64.sqrt(c.x * c.x + c.z * c.z)
+        assert r >= 22.0 - 1.0e-6 && r <= 40.0 + 1.0e-6
+        assert approx(c.y_k, sward_horizon_height_k(r), 1.0e-9)
+        assert c.y_k >= 0.16 - 1.0e-9 && c.y_k <= 0.42 + 1.0e-9
+        assert c.scale >= 0.30 * 0.86 - 1.0e-6 && c.scale <= 0.52 * 1.14 + 1.0e-6
+        i += 1u64
+    }
+    // Mesh: 1,051 clumps x 16 tris, 16-tri low clumps on ATLAS_BLADE_GEO, base y=0.
+    let hm = sward_feather_band_mesh(7u64)
+    let hm2 = sward_feather_band_mesh(7u64)
+    assert mesh_same(hm.mesh, hm2.mesh) && hm.cards == hm2.cards
+    assert hm.cards == 1051u64
+    assert mesh_tris(hm.mesh) == 16816u64
+    assert mesh_tris(hm.mesh) == hm.cards * 16u64
+    assert mesh_verts(hm.mesh) == hm.cards * 32u64
+    assert hm.atlas == ATLAS_BLADE_GEO
+    let hb = mesh_bounds(hm.mesh)
+    assert approx(hb.min_y, 0.0, 1.0e-5)
+    assert hb.max_y > 0.05 && hb.max_y < 0.8
+    // Alias + v0.9 feather unchanged (542 clumps / 8,672 tris); delta +8,144.
+    let ha = sward_horizon_mesh(7u64)
+    assert mesh_same(ha.mesh, hm.mesh) && ha.cards == hm.cards
+    let fe = sward_blend_feather_mesh(7u64)
+    assert fe.cards == 542u64 && mesh_tris(fe.mesh) == 8672u64
+    assert mesh_tris(hm.mesh) - mesh_tris(fe.mesh) == 8144u64
+    // ring 12-22 m and density helper untouched.
+    assert sward_blend_ring(7u64).cards == 3204u64
+    assert mesh_tris(sward_blend_ring(7u64).mesh) == 51264u64
+}
+
+test "v1.0 sward band tint: terrain albedo match, gain 1.12, clamps, fixture ground tile" {
+    provide { std.sys.Host } {
+        // Synthetic extremes: white -> upper clamp 1.60; black -> lower clamp 0.30.
+        let wv = Vec.with_capacity<u8>(4)
+        wv.push(255u8); wv.push(255u8); wv.push(255u8); wv.push(255u8)
+        let tw = sward_band_colour(wv.view_of(), 1u64, 1u64)
+        assert approx(tw[0].to_f64(), 1.60, 1.0e-6) && approx(tw[1].to_f64(), 1.60, 1.0e-6) && approx(tw[2].to_f64(), 1.60, 1.0e-6)
+        let bv = Vec.with_capacity<u8>(4)
+        bv.push(0u8); bv.push(0u8); bv.push(0u8); bv.push(255u8)
+        let tb = sward_band_colour(bv.view_of(), 1u64, 1u64)
+        assert approx(tb[0].to_f64(), 0.30, 1.0e-6) && approx(tb[1].to_f64(), 0.30, 1.0e-6) && approx(tb[2].to_f64(), 0.30, 1.0e-6)
+        // Mid grey 128: independent reference (sRGB linear 0.21586 / blade-atlas
+        // opaque mean linear [0.16858, 0.26686, 0.09704] x 1.12, clamped 1.60).
+        let gv = Vec.with_capacity<u8>(4)
+        gv.push(128u8); gv.push(128u8); gv.push(128u8); gv.push(255u8)
+        let tg = sward_band_colour(gv.view_of(), 1u64, 1u64)
+        assert approx(tg[0].to_f64(), 1.434105, 1.0e-4)
+        assert approx(tg[1].to_f64(), 0.905962, 1.0e-4)
+        assert approx(tg[2].to_f64(), 1.60, 1.0e-6)
+        // Short buffer / zero dims -> identity.
+        let bad: [u8; 4] = [10u8, 20u8, 30u8, 255u8]
+        let bx = Vec.with_capacity<u8>(4)
+        bx.push(bad[0]); bx.push(bad[1]); bx.push(bad[2]); bx.push(bad[3])
+        let ti = sward_band_colour(bx.view_of(), 2u64, 1u64)
+        assert approx(ti[0].to_f64(), 1.0, 1.0e-9) && approx(ti[1].to_f64(), 1.0, 1.0e-9) && approx(ti[2].to_f64(), 1.0, 1.0e-9)
+        // Ground tile fixture (atlas_ground.png): measured linear-albedo match.
+        let gb = std.sys.Fs.read("tests/fixtures/atlas_ground.png")?
+        let gi = png.decode(gb.view_of())?
+        let t = sward_band_colour(gi.rgba.view_of(), gi.w, gi.h)
+        let t2 = sward_band_colour(gi.rgba.view_of(), gi.w, gi.h)
+        assert t[0] == t2[0] && t[1] == t2[1] && t[2] == t2[2]
+        // Independent python reference (zlib PNG decode + sRGB linearisation):
+        // ground mean linear [0.15745, 0.21700, 0.07829] / blade [0.16858,
+        // 0.26686, 0.09704] x 1.12 = [1.046036, 0.910737, 0.903620].
+        assert approx(t[0].to_f64(), 1.0460356, 1.0e-4)
+        assert approx(t[1].to_f64(), 0.9107374, 1.0e-4)
+        assert approx(t[2].to_f64(), 0.9036195, 1.0e-4)
+        assert t[0] >= 0.30f32 && t[0] <= 1.60f32 && t[1] >= 0.30f32 && t[1] <= 1.60f32 && t[2] >= 0.30f32 && t[2] <= 1.60f32
+    }
+}
+
+test "fixtures: v1.0 measured hero v10 table, skeleton hashes, sward horizon and band tint" {
+    provide { std.sys.Host } {
+        let raw = std.sys.Fs.read_text("tests/fixtures/flora_v10_measured.json")?
+        let root = std.json.Cursor.new(std.bytes.of_str(raw))
+        let rows = root.field("hero_v10")?
+        let i = 0u64
+        while i < 18u64 {
+            let e = rows.index(i)?
+            let sp = e.field("species")?.as_u64()?
+            let seed = e.field("seed")?.as_u64()?
+            let lv = e.field("level")?.as_str()?
+            let level = if lv == "full" { HeroLevel.Full } else { HeroLevel.Light }
+            assert lv == "full" || lv == "light"
+            let tp = build_tree_v10_hero(sp, seed, level)
+            assert tree_parts_bark_tris(tp) == e.field("bark_tris")?.as_u64()?
+            assert tree_parts_card_tris(tp) == e.field("card_tris")?.as_u64()?
+            assert tree_parts_tris(tp) == e.field("total_tris")?.as_u64()?
+            assert tree_parts_tris(tp) <= HERO10_MAX_TRIS
+            assert tree_skeleton_hash(tp) == e.field("skeleton_hash")?.as_u64()?
+            assert tp.cards.atlas == ATLAS_LEAF_HERO
+            i += 1u64
+        }
+        // Full/light rows come in pairs with the same skeleton hash.
+        let p = 0u64
+        while p < 9u64 {
+            let f = rows.index(p * 2u64)?
+            let l = rows.index(p * 2u64 + 1u64)?
+            assert f.field("level")?.as_str()? == "full" && l.field("level")?.as_str()? == "light"
+            assert f.field("skeleton_hash")?.as_u64()? == l.field("skeleton_hash")?.as_u64()?
+            assert f.field("bark_tris")?.as_u64()? == l.field("bark_tris")?.as_u64()?
+            p += 1u64
+        }
+        let sh = root.field("sward_horizon")?
+        let hm = sward_feather_band_mesh(7u64)
+        assert sh.field("clumps")?.as_u64()? == hm.cards && hm.cards == 1051u64
+        assert sh.field("tris")?.as_u64()? == mesh_tris(hm.mesh) && mesh_tris(hm.mesh) == 16816u64
+        assert sh.field("v9_feather_clumps")?.as_u64()? == 542u64
+        assert sh.field("v9_feather_tris")?.as_u64()? == 8672u64
+        assert sh.field("delta_tris_vs_v9")?.as_u64()? == 8144u64
+        assert approx(sh.field("height_k_22")?.as_f64()?, sward_horizon_height_k(22.0), 1.0e-4)
+        assert approx(sh.field("height_k_30")?.as_f64()?, sward_horizon_height_k(30.0), 1.0e-4)
+        assert approx(sh.field("height_k_40")?.as_f64()?, sward_horizon_height_k(40.0), 1.0e-4)
+        let bt = root.field("band_tint")?
+        let wh = bt.field("white")?
+        assert approx(wh.index(0u64)?.as_f64()?, 1.60, 1.0e-4) && approx(wh.index(2u64)?.as_f64()?, 1.60, 1.0e-4)
+        let bk = bt.field("black")?
+        assert approx(bk.index(0u64)?.as_f64()?, 0.30, 1.0e-4) && approx(bk.index(1u64)?.as_f64()?, 0.30, 1.0e-4)
+        let gr = bt.field("grey128")?
+        assert approx(gr.index(0u64)?.as_f64()?, 1.43411, 1.0e-4)
+        assert approx(gr.index(1u64)?.as_f64()?, 0.90596, 1.0e-4)
+        assert approx(gr.index(2u64)?.as_f64()?, 1.60, 1.0e-4)
+    }
+}

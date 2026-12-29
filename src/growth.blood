@@ -2046,6 +2046,171 @@ pub fn build_tree_v9_hero_two_scale(
     TreeParts { slots: slots, bark: bark, cards: cards, species: sp, seed: seed, lod: LOD_NEAR, params: p }
 }
 
+// ---------------------------------------------------------------- v1.0.0 hero v10 (Wave 14 spike 0V2)
+
+/// Hero detail levels (flora v1.0.0, spike 0V2): both levels share the same
+/// wood skeleton (identical bark geometry) and differ only in how many of the
+/// same card samples are kept, so an LOD swap never moves a branch or a card —
+/// it only thins the canopy.
+@derive(Copy, Eq, Show)
+pub enum HeroLevel {
+    /// Full canopy, for trees at ≤ 12 m: k=5 card target (conifer k=6).
+    Full
+    /// Light canopy, for trees at 12–25 m: same skeleton, k=4 target
+    /// (conifer k=5). Cards are an exact prefix subset of `Full`.
+    Light
+}
+
+/// Numeric code for a `HeroLevel` (0 = Full, 1 = Light) for logging and
+/// tuning tables.
+pub fn hero_level_code(level: HeroLevel) -> u64 {
+    match level {
+        .Full => 0u64
+        .Light => 1u64
+    }
+}
+
+/// Raised fill-twig cap (v0.9 760 → 1,500) so the crown carries a dense twig
+/// network for the extra leaf clusters to ride on.
+pub const HERO10_TWIG_CAP: u64 = 1500u64
+/// Base card-size multiplier for hero v10 (spike 0V2 gap sweep); per-species
+/// values come from `hero10_size_k` (broadleaf 0.30, maple 0.26, conifer
+/// 0.38) because crown shapes fill differently at the same card count.
+pub const HERO10_SIZE_K: f64 = 0.30
+/// Two-scale card mix: every `HERO10_BIG_EVERY`-th card ×`HERO10_BIG_K`. 1.6
+/// measured better than 2.0 at 5 m (spike 0V2 A/B: 2.0 read 3/5 with "bimodal
+/// big leaves", 1.6 read 4/5 with an even canopy) at the same tri count.
+pub const HERO10_BIG_K: f64 = 1.6
+pub const HERO10_BIG_EVERY: u64 = 4u64
+/// Card-target multipliers (× `card_tri_target` = 4,800 near broadleaf):
+/// full k=5 → 24.0k card tris + 9.7k bark = 33.7k; light k=4 → 19.2k + bark =
+/// 28.9k. Conifer full k=6 / light k=5 (bough whorls read open at lower k).
+pub const HERO10_COUNT_K_FULL: f64 = 5.0
+pub const HERO10_COUNT_K_LIGHT: f64 = 4.0
+pub const HERO10_CONIFER_FULL_K: f64 = 6.0
+pub const HERO10_CONIFER_LIGHT_K: f64 = 5.0
+pub const HERO10_MAX_TRIS: u64 = 40000u64
+/// Detail switch distances: full ≤ 12 m, light 12–25 m.
+pub const HERO10_FULL_BAND_M: f64 = 12.0
+pub const HERO10_LIGHT_BAND_M: f64 = 25.0
+
+/// Species card-size multiplier for hero v10 (spike 0V2 gap sweep: with the
+/// shipped count targets broadleaf 0.30 / k=5 lands 23.8 % envelope sky gap,
+/// maple 0.26 / k=5 23.1 %, conifer 0.38 / k=6 26.0 % — all inside 15–30 %).
+pub fn hero10_size_k(species: u64) -> f64 {
+    if species == SPECIES_MAPLE { return 0.26 }
+    if species == SPECIES_CONIFER { return 0.38 }
+    HERO10_SIZE_K
+}
+
+/// Card-target multiplier for a species + detail level. Light is always a
+/// prefix subset of full (same size_k, lower target) so the skeleton and the
+/// kept card transforms are identical.
+pub fn hero10_count_k(species: u64, level: HeroLevel) -> f64 {
+    if level is .Light {
+        if species == SPECIES_CONIFER { return HERO10_CONIFER_LIGHT_K }
+        return HERO10_COUNT_K_LIGHT
+    }
+    if species == SPECIES_CONIFER { return HERO10_CONIFER_FULL_K }
+    HERO10_COUNT_K_FULL
+}
+
+/// Detail level for a tree distance (full ≤ 12 m, light 12–25 m; beyond 25 m
+/// the app keeps crown C). NaN → light. The app should apply its own
+/// hysteresis around the 12 m boundary (swap to Light at 14 m out, back to
+/// Full at 11 m in) to remove boundary flicker.
+pub fn hero_detail_for(dist_m: f64) -> HeroLevel {
+    if dist_m <= HERO10_FULL_BAND_M { .Full } else { .Light }
+}
+
+/// Hero v1.0.0 near tree: shared skeleton, ~1,500 fill twigs, larger twig-tip
+/// clusters, two detail levels. `Light` is the same build with a lower card
+/// target, so its cards are a prefix (subset) of `Full`'s and the bark mesh is
+/// identical. Deterministic; full ≤ `HERO10_MAX_TRIS`.
+pub fn build_tree_v10_hero(species: u64, seed: u64, level: HeroLevel) -> TreeParts {
+    let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
+    build_tree_v10_hero_cfg(sp, seed, hero10_count_k(sp, level), hero10_size_k(sp), HERO10_TWIG_CAP, HERO10_BIG_K, HERO10_BIG_EVERY)
+}
+
+/// FNV-1a 64 hash over the bark mesh's position floats (bit patterns), the
+/// shared-skeleton invariant: `Full` and `Light` hero builds return the same
+/// value because the wood skeleton does not depend on the card target. The
+/// spike 0V2 reference for broadleaf seed 137 is `7701540656472736065`.
+@overflow(wrap)
+pub fn tree_skeleton_hash(parts: TreeParts) -> u64 {
+    let h = 0xcbf29ce484222325u64
+    let i = 0u64
+    while i < parts.bark.positions.len() {
+        let b = parts.bark.positions[i].to_bits().to_u64()
+        h = (h ^ b) * 0x100000001b3u64
+        i += 1u64
+    }
+    h
+}
+
+/// Hero v1.0.0 with explicit tuning (spike sweeps): `count_k` × near card
+/// target, `size_k` card-size multiplier, `twig_cap` fill-twig cap, two-scale
+/// mix (`big_k`, `big_every`). Same skeleton for any `count_k`.
+pub fn build_tree_v10_hero_cfg(species: u64, seed: u64, count_k: f64, size_k: f64, twig_cap: u64, big_k: f64, big_every: u64) -> TreeParts {
+    let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
+    let p = tree_params(sp, seed)
+    let slots = Vec.with_capacity<MeshBuf>(SLOT_COUNT)
+    let i = 0u64
+    while i < SLOT_COUNT {
+        slots.push(mesh_new())
+        i += 1u64
+    }
+    let crown_c = crown_center_v8(sp, p)
+    let track = anchor_new()
+    let cc = card_ctx_new(ATLAS_LEAF_HERO, crown_c, move track, size_k)
+    cc.count_k = count_k
+    cc.lacy = true
+    cc.twig_all = true
+    cc.single_card = true
+    cc.hero = true
+    cc.twig_cap_hero = twig_cap
+    cc.hero_big_k = big_k
+    cc.hero_big_every = big_every
+    let sk = skel_new()
+    let (bark, cards, _track) = build_v5_ex_full_body(sp, seed, LOD_NEAR, mut sk, true, move cc)
+    TreeParts { slots: slots, bark: bark, cards: cards, species: sp, seed: seed, lod: LOD_NEAR, params: p }
+}
+
+/// Hero v1.0.0 structure report for a species, seed and detail level
+/// (`hero10_structure` with the shipped constants).
+pub fn hero_v10_structure(species: u64, seed: u64, level: HeroLevel) -> TreeStructure {
+    let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
+    hero10_structure(sp, seed, hero10_count_k(sp, level), hero10_size_k(sp), HERO10_TWIG_CAP, HERO10_BIG_K, HERO10_BIG_EVERY)
+}
+
+/// Hero v1.0.0 structure report (tris, twigs, cards) with explicit tuning.
+pub fn hero10_structure(species: u64, seed: u64, count_k: f64, size_k: f64, twig_cap: u64, big_k: f64, big_every: u64) -> TreeStructure {
+    let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
+    let p = tree_params(sp, seed)
+    let mut_sk = skel_new()
+    let crown_c = crown_center_v8(sp, p)
+    let track = anchor_new()
+    let cc = card_ctx_new(ATLAS_LEAF_HERO, crown_c, move track, size_k)
+    cc.count_k = count_k
+    cc.lacy = true
+    cc.twig_all = true
+    cc.single_card = true
+    cc.hero = true
+    cc.twig_cap_hero = twig_cap
+    cc.hero_big_k = big_k
+    cc.hero_big_every = big_every
+    let (bark, cards, _track) = build_v5_ex_full_body(sp, seed, LOD_NEAR, mut mut_sk, true, move cc)
+    TreeStructure {
+        species: sp, seed: seed, lod: LOD_NEAR,
+        limbs: mut_sk.limbs, secondaries: mut_sk.secondaries, twigs: mut_sk.twigs,
+        boughs: mut_sk.boughs, stems: mut_sk.stems,
+        clusters: 0u64, cards: card_mesh_tris(cards) / 2u64,
+        bark_tris: mesh_tris(bark), card_tris: card_mesh_tris(cards),
+        trunk_r: mut_sk.trunk_r, limb_end_r: mut_sk.limb_end_r, twig_end_r: mut_sk.twig_end_r,
+        height: p.height, crown_r: p.crown_r
+    }
+}
+
 /// Hero structure report (tris, twigs, cards) for the spike probes.
 pub fn hero_structure(species: u64, seed: u64, count_k: f64, size_k: f64, twig_cap: u64) -> TreeStructure {
     let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
@@ -3651,6 +3816,30 @@ pub fn crown_gap_probe_c(species: u64, seed: u64, lod: u64) -> CrownGapProbe {
         gap_mean: (f[1] + s[1] + d[1]) / 3.0,
         span_px: f[2].to_u64(),
         card_tris: card_mesh_tris(cards), bark_tris: mesh_tris(bark)
+    }
+}
+
+/// Silhouette gap probe for an arbitrary card mesh (spike 0V2 hero v10): the
+/// hero cards sample the baked `ATLAS_LEAF_HERO` PNG, which `leaf_atlas` cannot
+/// synthesize, so the caller passes the decoded atlas (`png.decode` of
+/// `tests/fixtures/atlas_leaf_hero.png` → `LeafAtlas` fields) explicitly.
+/// Coverage/gap semantics are the v0.7 probe's (`envelope sky gap =
+/// 1 - coverage_mean`).
+pub fn crown_gap_probe_cards(species: u64, seed: u64, cards: CardMesh, al: LeafAtlas, bark_tris: u64) -> CrownGapProbe {
+    let sp = if species < SPECIES_COUNT { species } else { SPECIES_BROADLEAF }
+    let p = tree_params(sp, seed)
+    let form = crown_form(sp, seed)
+    let f = gap_probe_raster(sp, form, p, cards, al, 0u64)
+    let s = gap_probe_raster(sp, form, p, cards, al, 1u64)
+    let d = gap_probe_raster(sp, form, p, cards, al, 2u64)
+    CrownGapProbe {
+        species: sp, seed: seed, lod: LOD_NEAR,
+        coverage_front: f[0], coverage_side: s[0], coverage_diag: d[0],
+        coverage_mean: (f[0] + s[0] + d[0]) / 3.0,
+        gap_front: f[1], gap_side: s[1], gap_diag: d[1],
+        gap_mean: (f[1] + s[1] + d[1]) / 3.0,
+        span_px: f[2].to_u64(),
+        card_tris: card_mesh_tris(cards), bark_tris: bark_tris
     }
 }
 

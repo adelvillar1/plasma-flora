@@ -1,4 +1,4 @@
-/// Fixture generator for `flora` v0.9.0. Run from the repo root:
+/// Fixture generator for `flora` v1.0.0. Run from the repo root:
 ///
 ///   blood run --release flora.main
 ///   blood run --release flora.main -- --tiles-dir <dir>
@@ -11,7 +11,9 @@
 /// normal maps, `flora_textures.tsv`, `flora_bark.tsv`,
 /// `flora_v7_textures.tsv`, `flora_v8_textures.tsv`, `flora_v9_textures.tsv`,
 /// and `flora_v4/v5/v6/v7/v8/v9_measured.json` (v9 hero two-scale, mid crown
-/// C, sward blend, dry cover, seasonal table, hero atlas slots). The v0.9
+/// C, sward blend, dry cover, seasonal table, hero atlas slots) plus
+/// `flora_v10_measured.json` (v1.0 hero v10 full/light table, skeleton hashes,
+/// sward horizon, band tint). The v0.9
 /// baked hero leaf atlas + ORM PNGs are committed fixtures copied into the
 /// tiles dir. `--tiles-dir` writes the 29-PNG bake matrix + manifest.tsv +
 /// NOTES.md instead.
@@ -1327,6 +1329,51 @@ priv fn gen_measured_v8() -> str {
     out.to_str() ?? "{}"
 }
 
+priv fn gen_measured_v10() -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\n \"provenance\": \"captured from the flora v1.0.0 hero v10 / sward horizon / band tint implementation (Blood 0.0.19) by examples/gen_fixtures.blood; see tests/fixtures/NOTES.md\",\n")
+    // Hero v10 two-level trees: 3 species x 3 seeds x Full/Light.
+    out.push_str(" \"hero_v10\": [\n")
+    let hsps: [u64; 3] = [SPECIES_BROADLEAF, SPECIES_MAPLE, SPECIES_CONIFER]
+    let hseeds: [u64; 3] = [137u64, 157u64, 177u64]
+    let hi = 0u64
+    let row = 0u64
+    while hi < 3u64 {
+        let sp = hsps[hi]
+        let hk = 0u64
+        while hk < 3u64 {
+            let seed = hseeds[hk]
+            let tf = build_tree_v10_hero(sp, seed, HeroLevel.Full)
+            let tl = build_tree_v10_hero(sp, seed, HeroLevel.Light)
+            out.push_str("  {\"species\": ${sp}, \"seed\": ${seed}, \"level\": \"full\", \"bark_tris\": ${tree_parts_bark_tris(tf)}, \"card_tris\": ${tree_parts_card_tris(tf)}, \"total_tris\": ${tree_parts_tris(tf)}, \"skeleton_hash\": ${tree_skeleton_hash(tf)}}")
+            row += 1u64
+            if row < 18u64 { out.push_str(",\n") } else { out.push_str("\n") }
+            out.push_str("  {\"species\": ${sp}, \"seed\": ${seed}, \"level\": \"light\", \"bark_tris\": ${tree_parts_bark_tris(tl)}, \"card_tris\": ${tree_parts_card_tris(tl)}, \"total_tris\": ${tree_parts_tris(tl)}, \"skeleton_hash\": ${tree_skeleton_hash(tl)}}")
+            row += 1u64
+            if row < 18u64 { out.push_str(",\n") } else { out.push_str("\n") }
+            hk += 1u64
+        }
+        hi += 1u64
+    }
+    out.push_str(" ],\n")
+    // Sward horizon band: counts, 1/r height ramp, delta vs v0.9 feather.
+    let hm = sward_feather_band_mesh(7u64)
+    let v9f = sward_blend_feather_mesh(7u64)
+    out.push_str(" \"sward_horizon\": {\"clumps\": ${hm.cards}, \"tris\": ${mesh_tris(hm.mesh)}, \"height_k_22\": ${fmt_dec(sward_horizon_height_k(22.0), 5)}, \"height_k_30\": ${fmt_dec(sward_horizon_height_k(30.0), 5)}, \"height_k_40\": ${fmt_dec(sward_horizon_height_k(40.0), 5)}, \"v9_feather_clumps\": ${v9f.cards}, \"v9_feather_tris\": ${mesh_tris(v9f.mesh)}, \"delta_tris_vs_v9\": ${mesh_tris(hm.mesh) - mesh_tris(v9f.mesh)}},\n")
+    // Band tint on synthetic extremes + mid grey (independent sRGB reference).
+    let wv = Vec.with_capacity<u8>(4)
+    wv.push(255u8); wv.push(255u8); wv.push(255u8); wv.push(255u8)
+    let tw = sward_band_colour(wv.view_of(), 1u64, 1u64)
+    let bv = Vec.with_capacity<u8>(4)
+    bv.push(0u8); bv.push(0u8); bv.push(0u8); bv.push(255u8)
+    let tb = sward_band_colour(bv.view_of(), 1u64, 1u64)
+    let gv = Vec.with_capacity<u8>(4)
+    gv.push(128u8); gv.push(128u8); gv.push(128u8); gv.push(255u8)
+    let tg = sward_band_colour(gv.view_of(), 1u64, 1u64)
+    out.push_str(" \"band_tint\": {\"white\": [${fmt_dec(tw[0].to_f64(), 5)}, ${fmt_dec(tw[1].to_f64(), 5)}, ${fmt_dec(tw[2].to_f64(), 5)}], \"black\": [${fmt_dec(tb[0].to_f64(), 5)}, ${fmt_dec(tb[1].to_f64(), 5)}, ${fmt_dec(tb[2].to_f64(), 5)}], \"grey128\": [${fmt_dec(tg[0].to_f64(), 5)}, ${fmt_dec(tg[1].to_f64(), 5)}, ${fmt_dec(tg[2].to_f64(), 5)}]}\n}\n")
+    out.to_str() ?? "{}\n"
+}
+
 priv fn gen_v9_textures_tsv() -> str {
     let info = atlas_leaf_hero_info()
     let tsv = std.bytes.Bytes.new()
@@ -1458,6 +1505,7 @@ fn main() -> u8 {
         if !save_text("tests/fixtures/flora_v8_measured.json", gen_measured_v8()) { ok = false }
         if !save_text("tests/fixtures/flora_v9_textures.tsv", gen_v9_textures_tsv()) { ok = false }
         if !save_text("tests/fixtures/flora_v9_measured.json", gen_measured_v9()) { ok = false }
+        if !save_text("tests/fixtures/flora_v10_measured.json", gen_measured_v10()) { ok = false }
         if ok { say("flora fixtures written\n") } else { say("flora fixtures FAILED\n") }
         if ok { 0u8 } else { 1u8 }
     }
